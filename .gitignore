@@ -1,0 +1,12 @@
+# Build output is published on the Releases page
+Ember.exe
+*.pdb
+
+# Local research notes (contain machine-specific paths)
+docs/
+
+# Editor / OS
+.vs/
+.vscode/
+Thumbs.db
+desktop.ini

@@ -1,0 +1,146 @@
+/**
+ * @name {{NAME}}
+ * @description Ember 背景與配色主題
+ * @author Ember
+ * @version 2.2.1
+ * @mode dark
+ * @image {{IMAGE_FILE}}
+ * @param dim number {{DIM}} 0.10..0.85 背景暗度
+ * @param panel number {{PANEL}} 0.00..0.85 框體暗度
+ * @param accent color {{ACCENT}} 主題配色
+ * @param glow number 0.06 0.00..0.30 邊緣微光
+ * @param tint number 0.00 0.00..0.35 色調融合
+ */
+
+:root {
+  /* === 主面板與側邊欄 === */
+  --bg-tertiary: rgba(0, 0, 0, var(--param-panel));
+  --bg-secondary: rgba(0, 0, 0, var(--param-panel));
+  --bg-primary: rgba(0, 0, 0, var(--param-panel));
+  --bg-elevated: color-mix(in hsl, var(--param-accent) 10%, rgba(0, 0, 0, var(--param-panel)));
+
+  --app-frame-background: rgba(0, 0, 0, var(--param-panel));
+  --app-frame-border: color-mix(in hsl, var(--param-accent) 24%, transparent);
+  --background-base-lowest: rgba(0, 0, 0, var(--param-panel));
+  --background-base-lower: rgba(0, 0, 0, var(--param-panel));
+  --background-base-low: rgba(0, 0, 0, var(--param-panel));
+  --background-secondary-alt: rgba(0, 0, 0, var(--param-panel));
+  --chat-background: rgba(0, 0, 0, var(--param-panel));
+  --chat-background-default: rgba(0, 0, 0, var(--param-panel));
+  --home-background: rgba(0, 0, 0, var(--param-panel));
+  --standalone-channel-content-background: rgba(0, 0, 0, var(--param-panel));
+  --standalone-channel-header-border: color-mix(in hsl, var(--param-accent) 22%, transparent);
+  --panel-bg: color-mix(in hsl, var(--param-accent) 8%, rgba(0, 0, 0, var(--param-panel)));
+  --tab-bar-background: rgba(0, 0, 0, var(--param-panel));
+
+  /* === 頻道列 / 私訊列 / 成員列選取與懸停框 === */
+  --channel-background-default: rgba(0, 0, 0, var(--param-panel));
+  --interactive-background-default: transparent;
+  --interactive-background-hover: color-mix(in hsl, var(--param-accent) 16%, rgba(0, 0, 0, var(--param-panel)));
+  --interactive-background-selected: color-mix(in hsl, var(--param-accent) 26%, rgba(0, 0, 0, var(--param-panel)));
+  --interactive-background-active: color-mix(in hsl, var(--param-accent) 34%, rgba(0, 0, 0, var(--param-panel)));
+  --interactive-accent-background-default: transparent;
+  --interactive-accent-background-hover: color-mix(in hsl, var(--param-accent) 22%, rgba(0, 0, 0, var(--param-panel)));
+  --interactive-accent-background-selected: color-mix(in hsl, var(--param-accent) 32%, rgba(0, 0, 0, var(--param-panel)));
+  --interactive-accent-background-active: color-mix(in hsl, var(--param-accent) 40%, rgba(0, 0, 0, var(--param-panel)));
+
+  --background-mod-muted: rgba(0, 0, 0, var(--param-panel));
+  --background-mod-subtle: color-mix(in hsl, var(--param-accent) 12%, rgba(0, 0, 0, var(--param-panel)));
+  --background-mod-normal: color-mix(in hsl, var(--param-accent) 20%, rgba(0, 0, 0, var(--param-panel)));
+  --background-mod-strong: color-mix(in hsl, var(--param-accent) 28%, rgba(0, 0, 0, var(--param-panel)));
+  --background-modifier-hover: color-mix(in hsl, var(--param-accent) 16%, rgba(0, 0, 0, var(--param-panel)));
+  --background-modifier-selected: color-mix(in hsl, var(--param-accent) 26%, rgba(0, 0, 0, var(--param-panel)));
+  --background-modifier-active: color-mix(in hsl, var(--param-accent) 34%, rgba(0, 0, 0, var(--param-panel)));
+  --message-background-hover: color-mix(in hsl, var(--param-accent) 10%, transparent);
+  --tablerow-background-default: rgba(0, 0, 0, var(--param-panel));
+  --tablerow-background-pressed: color-mix(in hsl, var(--param-accent) 22%, rgba(0, 0, 0, var(--param-panel)));
+  --voice-channel-user-limit-background: color-mix(in hsl, var(--param-accent) 14%, rgba(0, 0, 0, var(--param-panel)));
+  --voice-channel-user-limit-accent-background: color-mix(in hsl, var(--param-accent) 28%, rgba(0, 0, 0, var(--param-panel)));
+
+  /* === 輸入框 / 搜尋框 / 按鈕框 / 卡片 / 浮動層 === */
+  --channeltextarea-background: color-mix(in hsl, var(--param-accent) 10%, rgba(0, 0, 0, var(--param-panel)));
+  --chat-input-background: color-mix(in hsl, var(--param-accent) 10%, rgba(0, 0, 0, var(--param-panel)));
+  --chat-input-container-background: color-mix(in hsl, var(--param-accent) 10%, rgba(0, 0, 0, var(--param-panel)));
+  --redesign-chat-input-background: color-mix(in hsl, var(--param-accent) 10%, rgba(0, 0, 0, var(--param-panel)));
+  --share-chat-input-background: color-mix(in hsl, var(--param-accent) 10%, rgba(0, 0, 0, var(--param-panel)));
+  --chat-banner-bg: color-mix(in hsl, var(--param-accent) 16%, rgba(0, 0, 0, var(--param-panel)));
+  --input-background-default: color-mix(in hsl, var(--param-accent) 10%, rgba(0, 0, 0, var(--param-panel)));
+  --control-secondary-background-default: color-mix(in hsl, var(--param-accent) 10%, rgba(0, 0, 0, var(--param-panel)));
+  --control-secondary-background-hover: color-mix(in hsl, var(--param-accent) 18%, rgba(0, 0, 0, var(--param-panel)));
+  --control-secondary-background-active: color-mix(in hsl, var(--param-accent) 26%, rgba(0, 0, 0, var(--param-panel)));
+  --control-secondary-border-default: color-mix(in hsl, var(--param-accent) 24%, transparent);
+  --control-secondary-border-hover: color-mix(in hsl, var(--param-accent) 44%, transparent);
+  --control-secondary-border-active: var(--param-accent);
+  --control-icon-only-background-hover: color-mix(in hsl, var(--param-accent) 18%, rgba(0, 0, 0, var(--param-panel)));
+  --control-icon-only-background-active: color-mix(in hsl, var(--param-accent) 28%, rgba(0, 0, 0, var(--param-panel)));
+  --redesign-button-tertiary-background: color-mix(in hsl, var(--param-accent) 10%, rgba(0, 0, 0, var(--param-panel)));
+  --redesign-button-tertiary-pressed-background: color-mix(in hsl, var(--param-accent) 22%, rgba(0, 0, 0, var(--param-panel)));
+  --togglebutton-background-selected: color-mix(in hsl, var(--param-accent) 28%, rgba(0, 0, 0, var(--param-panel)));
+  --togglebutton-background-selected-hover: color-mix(in hsl, var(--param-accent) 36%, rgba(0, 0, 0, var(--param-panel)));
+  --togglebutton-background-selected-active: color-mix(in hsl, var(--param-accent) 44%, rgba(0, 0, 0, var(--param-panel)));
+  --togglebutton-border-selected: color-mix(in hsl, var(--param-accent) 55%, transparent);
+  --togglebutton-border-active: var(--param-accent);
+
+  --card-background-default: color-mix(in hsl, var(--param-accent) 8%, rgba(0, 0, 0, var(--param-panel)));
+  --card-primary-bg: color-mix(in hsl, var(--param-accent) 8%, rgba(0, 0, 0, var(--param-panel)));
+  --card-primary-pressed-bg: color-mix(in hsl, var(--param-accent) 18%, rgba(0, 0, 0, var(--param-panel)));
+  --card-secondary-bg: color-mix(in hsl, var(--param-accent) 6%, rgba(0, 0, 0, var(--param-panel)));
+  --card-secondary-pressed-bg: color-mix(in hsl, var(--param-accent) 16%, rgba(0, 0, 0, var(--param-panel)));
+  --card-secondary-background-default: color-mix(in hsl, var(--param-accent) 6%, rgba(0, 0, 0, var(--param-panel)));
+  --card-secondary-background-active: color-mix(in hsl, var(--param-accent) 20%, rgba(0, 0, 0, var(--param-panel)));
+  --card-muted-bg: color-mix(in hsl, var(--param-accent) 6%, rgba(0, 0, 0, var(--param-panel)));
+  --card-muted-pressed-bg: color-mix(in hsl, var(--param-accent) 14%, rgba(0, 0, 0, var(--param-panel)));
+  --guild-folder-background: color-mix(in hsl, var(--param-accent) 12%, rgba(0, 0, 0, var(--param-panel)));
+  --embed-background: color-mix(in hsl, var(--param-accent) 8%, rgba(0, 0, 0, var(--param-panel)));
+  --embed-background-alternate: color-mix(in hsl, var(--param-accent) 12%, rgba(0, 0, 0, var(--param-panel)));
+  --background-code: color-mix(in hsl, var(--param-accent) 6%, rgba(0, 0, 0, var(--param-panel)));
+  --reaction-background-default: color-mix(in hsl, var(--param-accent) 8%, rgba(0, 0, 0, var(--param-panel)));
+  --reaction-background-hover: color-mix(in hsl, var(--param-accent) 18%, rgba(0, 0, 0, var(--param-panel)));
+  --reaction-background-active: color-mix(in hsl, var(--param-accent) 26%, rgba(0, 0, 0, var(--param-panel)));
+  --reaction-background-reacted-default: color-mix(in hsl, var(--param-accent) 24%, rgba(0, 0, 0, var(--param-panel)));
+  --reaction-background-reacted-hover: color-mix(in hsl, var(--param-accent) 34%, rgba(0, 0, 0, var(--param-panel)));
+  --reaction-border-default: color-mix(in hsl, var(--param-accent) 22%, transparent);
+  --reaction-border-hover: color-mix(in hsl, var(--param-accent) 42%, transparent);
+  --reaction-border-reacted-default: color-mix(in hsl, var(--param-accent) 55%, transparent);
+  --user-profile-background-hover: color-mix(in hsl, var(--param-accent) 18%, rgba(0, 0, 0, var(--param-panel)));
+  --user-profile-overlay-background: color-mix(in hsl, var(--param-accent) 8%, rgba(0, 0, 0, var(--param-panel)));
+  --user-profile-overlay-background-hover: color-mix(in hsl, var(--param-accent) 16%, rgba(0, 0, 0, var(--param-panel)));
+
+  --background-surface-high: color-mix(in hsl, var(--param-accent) 10%, rgba(0, 0, 0, var(--param-panel)));
+  --bg-surface-raised: color-mix(in hsl, var(--param-accent) 10%, rgba(0, 0, 0, var(--param-panel)));
+  --background-surface-higher: color-mix(in hsl, var(--param-accent) 10%, rgba(14, 18, 24, 0.86));
+  --background-surface-highest: color-mix(in hsl, var(--param-accent) 12%, rgba(18, 23, 30, 0.90));
+  --modal-background: color-mix(in hsl, var(--param-accent) 8%, rgba(14, 17, 22, 0.90));
+  --modal-footer-background: color-mix(in hsl, var(--param-accent) 6%, rgba(10, 13, 18, 0.92));
+
+  /* === 主題配色與邊框 === */
+  --accent-color: var(--param-accent);
+  --ui-border-color: color-mix(in hsl, var(--param-accent) 28%, transparent);
+  --border-subtle: color-mix(in hsl, var(--param-accent) 22%, transparent);
+  --border-normal: color-mix(in hsl, var(--param-accent) 32%, transparent);
+  --border-strong: color-mix(in hsl, var(--param-accent) 52%, transparent);
+  --border-focus: var(--param-accent);
+  --chat-border: color-mix(in hsl, var(--param-accent) 22%, transparent);
+  --card-border-default: color-mix(in hsl, var(--param-accent) 24%, transparent);
+  --input-border-default: color-mix(in hsl, var(--param-accent) 26%, transparent);
+  --input-border-hover: color-mix(in hsl, var(--param-accent) 46%, transparent);
+  --input-border-active: var(--param-accent);
+
+  --text-normal: #ffffff;
+  --text-muted: #c8c8c8;
+}
+
+@shader background {
+  @fragment
+  fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+    let uv = sunbird_cover(pos.xy);
+    let tex = sunbird_image(uv);
+    let brightness = clamp(1.0 - sunbird.param.dim, 0.12, 0.95);
+    let base_rgb = mix(tex.rgb, sunbird.param.accent, clamp(sunbird.param.tint, 0.0, 0.45)) * brightness;
+    let uv_n = pos.xy / max(sunbird.resolution, vec2f(1.0));
+    let dist = length((uv_n - vec2f(0.5, 0.5)) * vec2f(1.15, 1.0));
+    let edge = smoothstep(0.25, 0.92, dist) * sunbird.param.glow;
+    let rgb = base_rgb + sunbird.param.accent * edge * 0.45;
+    return vec4f(clamp(rgb, vec3f(0.0), vec3f(1.0)), 1.0);
+  }
+}

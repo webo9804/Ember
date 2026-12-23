@@ -1,0 +1,5070 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+namespace EmberInstaller
+{
+    internal static class Program
+    {
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
+        [DllImport("kernel32.dll")]
+        private static extern bool AttachConsole(int dwProcessId);
+
+        [STAThread]
+        private static int Main(string[] args)
+        {
+            ServicePointManager.SecurityProtocol =
+                (SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
+            ServicePointManager.Expect100Continue = false;
+
+            if (args != null && args.Length > 0 &&
+                string.Equals(args[0], "--self-test", StringComparison.OrdinalIgnoreCase))
+            {
+                try { AttachConsole(-1); } catch { }
+                return SelfTest.Run();
+            }
+
+            if (args != null && args.Length > 0 &&
+                string.Equals(args[0], "--install-cli", StringComparison.OrdinalIgnoreCase))
+            {
+                try { AttachConsole(-1); } catch { }
+                try
+                {
+                    var installs = CoreEngine.DetectInstalls();
+                    if (installs.Count == 0)
+                    {
+                        Console.Error.WriteLine("No Discord Phoenix installation found.");
+                        return 2;
+                    }
+                    var target = installs[0];
+                    bool repair = false;
+                    UiLang cliLang = UiLang.ZhTW;
+                    for (int i = 1; i < args.Length; i++)
+                    {
+                        if (string.Equals(args[i], "--repair", StringComparison.OrdinalIgnoreCase))
+                        {
+                            repair = true;
+                        }
+                        else if (string.Equals(args[i], "--en", StringComparison.OrdinalIgnoreCase))
+                        {
+                            cliLang = UiLang.En;
+                        }
+                        else if (string.Equals(args[i], "--zh", StringComparison.OrdinalIgnoreCase))
+                        {
+                            cliLang = UiLang.ZhTW;
+                        }
+                    }
+                    if (CoreEngine.IsDiscordRunning(target))
+                    {
+                        Console.WriteLine("Closing running Discord...");
+                        CoreEngine.CloseDiscordProcesses(target);
+                    }
+                    CoreEngine.Install(target, ThemeImportChoice.Empty(), true, repair, cliLang, delegate(int pct, string msg)
+                    {
+                        Console.WriteLine("[{0}%] {1}", pct, msg);
+                    });
+                    Console.WriteLine("INSTALL_CLI_OK APP=" + target.AppDir + " PATCHED=" + PePatcher.IsPatched(target.ExePath));
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine("INSTALL_CLI_FAIL: " + ex);
+                    return 1;
+                }
+            }
+
+            if (args != null && args.Length > 0 &&
+                string.Equals(args[0], "--uninstall-cli", StringComparison.OrdinalIgnoreCase))
+            {
+                try { AttachConsole(-1); } catch { }
+                try
+                {
+                    var installs = CoreEngine.DetectInstalls();
+                    if (installs.Count == 0)
+                    {
+                        Console.Error.WriteLine("No Discord Phoenix installation found.");
+                        return 2;
+                    }
+                    var target = installs[0];
+                    if (CoreEngine.IsDiscordRunning(target))
+                    {
+                        CoreEngine.CloseDiscordProcesses(target);
+                    }
+                    CoreEngine.Uninstall(target, UiLang.En, delegate(int pct, string msg)
+                    {
+                        Console.WriteLine("[{0}%] {1}", pct, msg);
+                    });
+                    Console.WriteLine("UNINSTALL_CLI_OK PATCHED=" + PePatcher.IsPatched(target.ExePath));
+                    return 0;
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine("UNINSTALL_CLI_FAIL: " + ex);
+                    return 1;
+                }
+            }
+
+            if (args != null && args.Length > 1 &&
+                string.Equals(args[0], "--render-preview", StringComparison.OrdinalIgnoreCase))
+            {
+                try { SetProcessDPIAware(); } catch { }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                return SelfTest.RenderPreview(args[1]);
+            }
+
+            try { SetProcessDPIAware(); } catch { }
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            UiLang chosenLang = UiLang.ZhTW;
+            using (var langDlg = new LanguagePickerForm())
+            {
+                if (langDlg.ShowDialog() != DialogResult.OK)
+                {
+                    return 0;
+                }
+                chosenLang = langDlg.SelectedLanguage;
+            }
+            Application.Run(new InstallerForm(chosenLang));
+            return 0;
+        }
+    }
+
+    internal enum UiLang
+    {
+        ZhTW,
+        En
+    }
+
+    internal enum ThemeImportKind
+    {
+        None,
+        ImageFile,
+        ThemeCssFile
+    }
+
+    internal sealed class ThemeImportChoice
+    {
+        public ThemeImportKind Kind;
+        public string FilePath;
+        public string AccentHex;
+        public int DimPercent;
+        public int PanelPercent;
+
+        public static ThemeImportChoice Empty()
+        {
+            return new ThemeImportChoice
+            {
+                Kind = ThemeImportKind.None,
+                FilePath = null,
+                AccentHex = "#f97316",
+                DimPercent = 48,
+                PanelPercent = 38
+            };
+        }
+    }
+
+    internal sealed class DiscordInstall
+    {
+        public string AppDir;       // Folder holding Discord.exe + discord_media.exe
+        public string SavedPath;    // Channel root (e.g. Local\Discord) or AppDir
+        public string SunbirdHome;  // Exact <data_dir>\sunbird path
+        public string ExePath;
+        public string IconPath;
+        public string Version;
+        public string DisplayName;
+
+        public override string ToString()
+        {
+            return DisplayName;
+        }
+    }
+
+    internal sealed class PresetPlugin
+    {
+        public string name { get; set; }
+        public string source { get; set; }
+        public string zh { get; set; }
+        public string en { get; set; }
+    }
+
+    internal sealed class JsPluginEntry
+    {
+        public string file { get; set; }
+        public string zh { get; set; }
+        public string en { get; set; }
+    }
+
+    internal sealed class PluginPreset
+    {
+        public int schema { get; set; }
+        public List<PresetPlugin> wasmPlugins { get; set; }
+        public List<JsPluginEntry> jsPlugins { get; set; }
+    }
+
+    internal static class Crc32
+    {
+        private static readonly uint[] Table = BuildTable();
+
+        private static uint[] BuildTable()
+        {
+            var table = new uint[256];
+            for (uint i = 0; i < 256; i++)
+            {
+                uint c = i;
+                for (int k = 0; k < 8; k++)
+                {
+                    c = ((c & 1) != 0) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+                }
+                table[i] = c;
+            }
+            return table;
+        }
+
+        public static uint Compute(byte[] bytes)
+        {
+            return Compute(bytes, 0, bytes.Length);
+        }
+
+        public static uint Compute(byte[] bytes, int offset, int length)
+        {
+            uint crc = 0xFFFFFFFFu;
+            int end = offset + length;
+            for (int i = offset; i < end; i++)
+            {
+                crc = Table[(crc ^ bytes[i]) & 0xFF] ^ (crc >> 8);
+            }
+            return crc ^ 0xFFFFFFFFu;
+        }
+    }
+
+    internal static class PePatcher
+    {
+        public const string SectionName = ".sbimp";
+        public const string BackupSuffix = ".phxcord.bak";
+        private static readonly byte[] BackupMagic = Encoding.ASCII.GetBytes("PHXBAK01");
+        private const string DllName = "phoenix.dll";
+        private const string SymbolName = "DllMain";
+
+        private sealed class PeSection
+        {
+            public string Name;
+            public uint VirtualSize;
+            public uint VirtualAddress;
+            public uint RawSize;
+            public uint RawPtr;
+        }
+
+        private static uint AlignUp(uint value, uint align)
+        {
+            if (align <= 1) return value;
+            return (value + align - 1u) & ~(align - 1u);
+        }
+
+        private static long AlignUpLong(long value, uint align)
+        {
+            if (align <= 1) return value;
+            long a = align;
+            return (value + a - 1L) & ~(a - 1L);
+        }
+
+        private static long RvaToFileOffset(List<PeSection> secs, uint rva)
+        {
+            for (int i = 0; i < secs.Count; i++)
+            {
+                var s = secs[i];
+                uint span = Math.Max(s.VirtualSize, s.RawSize);
+                if (rva >= s.VirtualAddress && rva < s.VirtualAddress + span)
+                {
+                    return (long)s.RawPtr + (long)(rva - s.VirtualAddress);
+                }
+            }
+            throw new InvalidDataException("RVA outside PE sections: 0x" + rva.ToString("x"));
+        }
+
+        private static byte[] ReadExact(Stream s, int count)
+        {
+            byte[] buf = new byte[count];
+            int done = 0;
+            while (done < count)
+            {
+                int n = s.Read(buf, done, count - done);
+                if (n <= 0) throw new EndOfStreamException("Unexpected end of PE file.");
+                done += n;
+            }
+            return buf;
+        }
+
+        private static string ReadSectionName(byte[] hdr, int off)
+        {
+            int len = 0;
+            while (len < 8 && hdr[off + len] != 0) len++;
+            return Encoding.ASCII.GetString(hdr, off, len);
+        }
+
+        private static FileStream OpenForPatch(string path)
+        {
+            Exception last = null;
+            for (int attempt = 0; attempt < 15; attempt++)
+            {
+                try
+                {
+                    return new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                }
+                catch (IOException ex)
+                {
+                    last = ex;
+                    Thread.Sleep(200);
+                }
+            }
+            throw new IOException("Discord.exe is currently locked. Please close Discord completely and try again.", last);
+        }
+
+        public static string GetBackupPath(string exePath)
+        {
+            return exePath + BackupSuffix;
+        }
+
+        public static bool IsPatched(string exePath)
+        {
+            if (string.IsNullOrEmpty(exePath) || !File.Exists(exePath)) return false;
+            try
+            {
+                using (var fs = new FileStream(exePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    if (fs.Length < 0x200) return false;
+                    byte[] probe = ReadExact(fs, (int)Math.Min(fs.Length, 0x2000L));
+                    if (probe[0] != (byte)'M' || probe[1] != (byte)'Z') return false;
+                    int peOff = BitConverter.ToInt32(probe, 0x3C);
+                    if (peOff <= 0 || peOff + 24 > probe.Length) return false;
+                    if (probe[peOff] != (byte)'P' || probe[peOff + 1] != (byte)'E' ||
+                        probe[peOff + 2] != 0 || probe[peOff + 3] != 0) return false;
+                    ushort numSec = BitConverter.ToUInt16(probe, peOff + 6);
+                    ushort optSz = BitConverter.ToUInt16(probe, peOff + 20);
+                    int secOff = peOff + 24 + optSz;
+                    if (secOff + numSec * 40 > probe.Length) return false;
+                    for (int i = 0; i < numSec; i++)
+                    {
+                        if (string.Equals(ReadSectionName(probe, secOff + i * 40), SectionName, StringComparison.Ordinal))
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static string ValidateTarget(string exePath)
+        {
+            using (var fs = new FileStream(exePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+            {
+                byte[] probe = ReadExact(fs, (int)Math.Min(fs.Length, 0x2000L));
+                if (probe[0] != (byte)'M' || probe[1] != (byte)'Z') throw new InvalidDataException("Not MZ");
+                int peOff = BitConverter.ToInt32(probe, 0x3C);
+                if (probe[peOff] != (byte)'P' || probe[peOff + 1] != (byte)'E') throw new InvalidDataException("Not PE");
+                ushort machine = BitConverter.ToUInt16(probe, peOff + 4);
+                ushort numSec = BitConverter.ToUInt16(probe, peOff + 6);
+                ushort optSz = BitConverter.ToUInt16(probe, peOff + 20);
+                int optOff = peOff + 24;
+                ushort magic = BitConverter.ToUInt16(probe, optOff);
+                if (machine != 0x8664 || magic != 0x020B) throw new InvalidDataException("Not PE32+ x64");
+                uint sizeOfHeaders = BitConverter.ToUInt32(probe, optOff + 60);
+                int secOff = optOff + optSz;
+                bool already = false;
+                var secs = new List<PeSection>();
+                for (int i = 0; i < numSec; i++)
+                {
+                    int o = secOff + i * 40;
+                    string n = ReadSectionName(probe, o);
+                    if (n == SectionName) already = true;
+                    secs.Add(new PeSection
+                    {
+                        Name = n,
+                        VirtualSize = BitConverter.ToUInt32(probe, o + 8),
+                        VirtualAddress = BitConverter.ToUInt32(probe, o + 12),
+                        RawSize = BitConverter.ToUInt32(probe, o + 16),
+                        RawPtr = BitConverter.ToUInt32(probe, o + 20)
+                    });
+                }
+                if (!already && (secOff + (numSec + 1) * 40 > sizeOfHeaders))
+                {
+                    throw new InvalidDataException("No PE header slack for new section");
+                }
+                uint impRva = BitConverter.ToUInt32(probe, optOff + 112 + 8);
+                if (impRva == 0) throw new InvalidDataException("No import directory");
+                RvaToFileOffset(secs, impRva);
+                uint lcRva = BitConverter.ToUInt32(probe, optOff + 112 + 10 * 8);
+                uint lcSz = BitConverter.ToUInt32(probe, optOff + 112 + 10 * 8 + 4);
+                ushort depFlags = 0;
+                if (lcRva != 0 && lcSz >= 0x50)
+                {
+                    fs.Seek(RvaToFileOffset(secs, lcRva) + 0x4E, SeekOrigin.Begin);
+                    depFlags = BitConverter.ToUInt16(ReadExact(fs, 2), 0);
+                }
+                return string.Format("PE64 sections={0} patched={1} depFlags=0x{2:x}", numSec, already, depFlags);
+            }
+        }
+
+        public static void Patch(string exePath)
+        {
+            if (IsPatched(exePath)) return;
+
+            using (var fs = OpenForPatch(exePath))
+            {
+                long origFileLen = fs.Length;
+                fs.Seek(0, SeekOrigin.Begin);
+                byte[] initial = ReadExact(fs, (int)Math.Min(origFileLen, 0x2000L));
+                if (initial[0] != (byte)'M' || initial[1] != (byte)'Z')
+                {
+                    throw new InvalidDataException("Target is not a valid Windows executable.");
+                }
+                int peOff = BitConverter.ToInt32(initial, 0x3C);
+                if (peOff <= 0 || peOff + 24 > initial.Length ||
+                    initial[peOff] != (byte)'P' || initial[peOff + 1] != (byte)'E' ||
+                    initial[peOff + 2] != 0 || initial[peOff + 3] != 0)
+                {
+                    throw new InvalidDataException("Invalid PE header.");
+                }
+
+                ushort machine = BitConverter.ToUInt16(initial, peOff + 4);
+                ushort numSec = BitConverter.ToUInt16(initial, peOff + 6);
+                ushort optSz = BitConverter.ToUInt16(initial, peOff + 20);
+                int optOff = peOff + 24;
+                ushort magic = BitConverter.ToUInt16(initial, optOff);
+                if (machine != 0x8664 || magic != 0x020B)
+                {
+                    throw new InvalidDataException("Only 64-bit Windows executables are supported.");
+                }
+
+                uint secAlign = BitConverter.ToUInt32(initial, optOff + 32);
+                uint fileAlign = BitConverter.ToUInt32(initial, optOff + 36);
+                uint sizeOfImage = BitConverter.ToUInt32(initial, optOff + 56);
+                uint sizeOfHeaders = BitConverter.ToUInt32(initial, optOff + 60);
+                int secTableOff = optOff + optSz;
+
+                fs.Seek(0, SeekOrigin.Begin);
+                byte[] origHdr = ReadExact(fs, (int)sizeOfHeaders);
+
+                if (secTableOff + (numSec + 1) * 40 > origHdr.Length)
+                {
+                    throw new InvalidDataException("Not enough space in PE header for import table.");
+                }
+                for (int b = 0; b < 40; b++)
+                {
+                    if (origHdr[secTableOff + numSec * 40 + b] != 0)
+                    {
+                        throw new InvalidDataException("PE section header slack area is not empty.");
+                    }
+                }
+
+                var secs = new List<PeSection>(numSec);
+                long maxSecRawEnd = 0;
+                uint maxSecVaEnd = 0;
+                for (int i = 0; i < numSec; i++)
+                {
+                    int o = secTableOff + i * 40;
+                    var s = new PeSection
+                    {
+                        Name = ReadSectionName(origHdr, o),
+                        VirtualSize = BitConverter.ToUInt32(origHdr, o + 8),
+                        VirtualAddress = BitConverter.ToUInt32(origHdr, o + 12),
+                        RawSize = BitConverter.ToUInt32(origHdr, o + 16),
+                        RawPtr = BitConverter.ToUInt32(origHdr, o + 20)
+                    };
+                    if (string.Equals(s.Name, SectionName, StringComparison.Ordinal)) return;
+                    secs.Add(s);
+                    long rawEnd = (long)s.RawPtr + s.RawSize;
+                    if (rawEnd > maxSecRawEnd) maxSecRawEnd = rawEnd;
+                    uint vaEnd = s.VirtualAddress + Math.Max(s.VirtualSize, s.RawSize);
+                    if (vaEnd > maxSecVaEnd) maxSecVaEnd = vaEnd;
+                }
+
+                uint impRva = BitConverter.ToUInt32(origHdr, optOff + 112 + 1 * 8);
+                uint secDirOff = BitConverter.ToUInt32(origHdr, optOff + 112 + 4 * 8);
+                uint secDirSz = BitConverter.ToUInt32(origHdr, optOff + 112 + 4 * 8 + 4);
+                uint lcRva = BitConverter.ToUInt32(origHdr, optOff + 112 + 10 * 8);
+                uint lcSz = BitConverter.ToUInt32(origHdr, optOff + 112 + 10 * 8 + 4);
+
+                if (impRva == 0)
+                {
+                    throw new InvalidDataException("Executable has no import table.");
+                }
+
+                // Read existing IMAGE_IMPORT_DESCRIPTOR array
+                var existingDescs = new List<byte>();
+                fs.Seek(RvaToFileOffset(secs, impRva), SeekOrigin.Begin);
+                while (true)
+                {
+                    byte[] ent = ReadExact(fs, 20);
+                    bool allZero = true;
+                    for (int k = 0; k < 20; k++)
+                    {
+                        if (ent[k] != 0) { allZero = false; break; }
+                    }
+                    if (allZero) break;
+                    existingDescs.AddRange(ent);
+                    if (existingDescs.Count > 20 * 4096) throw new InvalidDataException("Import table too large.");
+                }
+
+                // Read DependentLoadFlags from LoadConfig if present
+                long lcDepFileOff = 0;
+                ushort origDepFlags = 0;
+                if (lcRva != 0 && lcSz >= 0x50)
+                {
+                    long lcOff = RvaToFileOffset(secs, lcRva);
+                    fs.Seek(lcOff, SeekOrigin.Begin);
+                    uint structSize = BitConverter.ToUInt32(ReadExact(fs, 4), 0);
+                    if (structSize >= 0x50)
+                    {
+                        lcDepFileOff = lcOff + 0x4E;
+                        fs.Seek(lcDepFileOff, SeekOrigin.Begin);
+                        origDepFlags = BitConverter.ToUInt16(ReadExact(fs, 2), 0);
+                    }
+                }
+
+                // Decide where to place the new .sbimp section cleanly
+                long newRawPtr;
+                byte[] tailBytes = new byte[0];
+                bool certAtEnd = (secDirOff != 0 &&
+                                  (long)secDirOff == maxSecRawEnd &&
+                                  (long)secDirOff + secDirSz == origFileLen);
+                if (certAtEnd)
+                {
+                    newRawPtr = AlignUpLong(maxSecRawEnd, fileAlign);
+                    if (origFileLen > newRawPtr)
+                    {
+                        fs.Seek(newRawPtr, SeekOrigin.Begin);
+                        tailBytes = ReadExact(fs, (int)(origFileLen - newRawPtr));
+                    }
+                }
+                else
+                {
+                    newRawPtr = AlignUpLong(origFileLen, fileAlign);
+                }
+
+                if (newRawPtr > uint.MaxValue)
+                {
+                    throw new InvalidDataException("Executable exceeds 4 GB PE raw offset limit.");
+                }
+
+                uint newVa = AlignUp(Math.Max(sizeOfImage, maxSecVaEnd), secAlign);
+                uint descTotal = (uint)existingDescs.Count + 40u;
+                uint iltOff = AlignUp(descTotal, 8u);
+                uint iatOff = iltOff + 16u;
+                uint hnOff = iatOff + 16u;
+
+                byte[] symAscii = Encoding.ASCII.GetBytes(SymbolName);
+                int hnLen = 2 + symAscii.Length + 1;
+                if ((hnLen & 1) != 0) hnLen++;
+                uint dllOff = hnOff + (uint)hnLen;
+                byte[] dllAscii = Encoding.ASCII.GetBytes(DllName);
+                uint secVsz = dllOff + (uint)dllAscii.Length + 1u;
+                uint secRsz = AlignUp(secVsz, fileAlign);
+
+                byte[] secBuf = new byte[secRsz];
+                Buffer.BlockCopy(existingDescs.ToArray(), 0, secBuf, 0, existingDescs.Count);
+                // Append new import descriptor for phoenix.dll
+                int newDescOff = existingDescs.Count;
+                Buffer.BlockCopy(BitConverter.GetBytes(newVa + iltOff), 0, secBuf, newDescOff + 0, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(newVa + dllOff), 0, secBuf, newDescOff + 12, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(newVa + iatOff), 0, secBuf, newDescOff + 16, 4);
+                // ILT & IAT 64-bit thunks -> Hint/Name RVA
+                ulong thunkVal = (ulong)(newVa + hnOff);
+                Buffer.BlockCopy(BitConverter.GetBytes(thunkVal), 0, secBuf, (int)iltOff, 8);
+                Buffer.BlockCopy(BitConverter.GetBytes(thunkVal), 0, secBuf, (int)iatOff, 8);
+                // Hint (0) + SymbolName
+                Buffer.BlockCopy(symAscii, 0, secBuf, (int)hnOff + 2, symAscii.Length);
+                // DLL Name
+                Buffer.BlockCopy(dllAscii, 0, secBuf, (int)dllOff, dllAscii.Length);
+
+                // Write crash-safe bit-for-bit undo backup BEFORE modifying Discord.exe
+                string bakPath = GetBackupPath(exePath);
+                byte[] bakPayload;
+                using (var ms = new MemoryStream())
+                using (var bw = new BinaryWriter(ms))
+                {
+                    bw.Write(BackupMagic);
+                    bw.Write(origFileLen);
+                    bw.Write(origHdr.Length);
+                    bw.Write(origHdr);
+                    bw.Write(lcDepFileOff);
+                    bw.Write(origDepFlags);
+                    bw.Write(newRawPtr);
+                    bw.Write(tailBytes.Length);
+                    bw.Write(tailBytes);
+                    bw.Flush();
+                    byte[] body = ms.ToArray();
+                    uint crc = Crc32.Compute(body);
+                    bw.Write(crc);
+                    bw.Flush();
+                    bakPayload = ms.ToArray();
+                }
+                string bakTmp = bakPath + ".tmp";
+                using (var bfs = new FileStream(bakTmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    bfs.Write(bakPayload, 0, bakPayload.Length);
+                    bfs.Flush(true);
+                }
+                if (File.Exists(bakPath)) File.Delete(bakPath);
+                File.Move(bakTmp, bakPath);
+
+                // Build patched PE header
+                byte[] patchedHdr = new byte[origHdr.Length];
+                Buffer.BlockCopy(origHdr, 0, patchedHdr, 0, origHdr.Length);
+                Buffer.BlockCopy(BitConverter.GetBytes((ushort)(numSec + 1)), 0, patchedHdr, peOff + 6, 2);
+                Buffer.BlockCopy(BitConverter.GetBytes(AlignUp(newVa + secVsz, secAlign)), 0, patchedHdr, optOff + 56, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(0u), 0, patchedHdr, optOff + 64, 4); // CheckSum = 0
+                Buffer.BlockCopy(BitConverter.GetBytes(newVa), 0, patchedHdr, optOff + 112 + 1 * 8, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(descTotal), 0, patchedHdr, optOff + 112 + 1 * 8 + 4, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(0u), 0, patchedHdr, optOff + 112 + 4 * 8, 4); // Clear SecurityDir
+                Buffer.BlockCopy(BitConverter.GetBytes(0u), 0, patchedHdr, optOff + 112 + 4 * 8 + 4, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(0u), 0, patchedHdr, optOff + 112 + 11 * 8, 4); // Clear BoundImport
+                Buffer.BlockCopy(BitConverter.GetBytes(0u), 0, patchedHdr, optOff + 112 + 11 * 8 + 4, 4);
+
+                int newShOff = secTableOff + numSec * 40;
+                byte[] nameBytes = Encoding.ASCII.GetBytes(SectionName);
+                Buffer.BlockCopy(nameBytes, 0, patchedHdr, newShOff, Math.Min(8, nameBytes.Length));
+                Buffer.BlockCopy(BitConverter.GetBytes(secVsz), 0, patchedHdr, newShOff + 8, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(newVa), 0, patchedHdr, newShOff + 12, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(secRsz), 0, patchedHdr, newShOff + 16, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes((uint)newRawPtr), 0, patchedHdr, newShOff + 20, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(0xC0000040u), 0, patchedHdr, newShOff + 36, 4);
+
+                // Write minimal diff into Discord.exe
+                fs.Seek(0, SeekOrigin.Begin);
+                fs.Write(patchedHdr, 0, patchedHdr.Length);
+                if (lcDepFileOff != 0 && origDepFlags != 0)
+                {
+                    fs.Seek(lcDepFileOff, SeekOrigin.Begin);
+                    fs.Write(new byte[] { 0, 0 }, 0, 2);
+                }
+                fs.Seek(newRawPtr, SeekOrigin.Begin);
+                fs.Write(secBuf, 0, secBuf.Length);
+                fs.SetLength(newRawPtr + secRsz);
+                fs.Flush(true);
+            }
+        }
+
+        public static bool Unpatch(string exePath)
+        {
+            string bakPath = GetBackupPath(exePath);
+            if (!File.Exists(bakPath)) return false;
+
+            byte[] raw = File.ReadAllBytes(bakPath);
+            if (raw.Length < 32) throw new InvalidDataException("Backup file is corrupted.");
+            uint expectedCrc = BitConverter.ToUInt32(raw, raw.Length - 4);
+            uint actualCrc = Crc32.Compute(raw, 0, raw.Length - 4);
+            if (expectedCrc != actualCrc) throw new InvalidDataException("Backup file CRC mismatch.");
+
+            long origFileLen;
+            byte[] origHdr;
+            long lcDepFileOff;
+            ushort origDepFlags;
+            long newRawPtr;
+            byte[] tailBytes;
+
+            using (var ms = new MemoryStream(raw, 0, raw.Length - 4))
+            using (var br = new BinaryReader(ms))
+            {
+                byte[] magic = br.ReadBytes(8);
+                for (int i = 0; i < 8; i++)
+                {
+                    if (magic[i] != BackupMagic[i]) throw new InvalidDataException("Backup magic mismatch.");
+                }
+                origFileLen = br.ReadInt64();
+                int hdrLen = br.ReadInt32();
+                origHdr = br.ReadBytes(hdrLen);
+                lcDepFileOff = br.ReadInt64();
+                origDepFlags = br.ReadUInt16();
+                newRawPtr = br.ReadInt64();
+                int tailLen = br.ReadInt32();
+                tailBytes = br.ReadBytes(tailLen);
+            }
+
+            using (var fs = OpenForPatch(exePath))
+            {
+                fs.Seek(0, SeekOrigin.Begin);
+                fs.Write(origHdr, 0, origHdr.Length);
+                if (lcDepFileOff != 0)
+                {
+                    fs.Seek(lcDepFileOff, SeekOrigin.Begin);
+                    fs.Write(BitConverter.GetBytes(origDepFlags), 0, 2);
+                }
+                if (tailBytes.Length > 0)
+                {
+                    fs.Seek(newRawPtr, SeekOrigin.Begin);
+                    fs.Write(tailBytes, 0, tailBytes.Length);
+                }
+                fs.SetLength(origFileLen);
+                fs.Flush(true);
+            }
+
+            try { File.Delete(bakPath); } catch { }
+            return true;
+        }
+    }
+
+    internal static class CoreEngine
+    {
+        public const string AssetsBase = "https://assets.sunbird.tools";
+        public const string ReleasesBase = "https://github.com/sunbird-tools/sunbird/releases/latest/download";
+        public const string RegistryPrimary = "https://plugins.sunbird.tools";
+        public const string RegistryFallback = "https://sunbird-tools.github.io/plugins";
+
+        public static readonly string SunbirdBinDir =
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Sunbird");
+
+        private static readonly string[] ClientExeNames = new[]
+        {
+            "Discord.exe", "DiscordDevelopment.exe", "DiscordCanary.exe", "DiscordPTB.exe"
+        };
+
+        public static string Sha256Hex(byte[] bytes)
+        {
+            using (var sha = SHA256.Create())
+            {
+                byte[] hash = sha.ComputeHash(bytes);
+                var sb = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++)
+                {
+                    sb.Append(hash[i].ToString("x2"));
+                }
+                return sb.ToString();
+            }
+        }
+
+        public static string LoadEmbeddedOrFile(string resourceName, string relativePayloadPath)
+        {
+            try
+            {
+                string exeDir = AppDomain.CurrentDomain.BaseDirectory;
+                string diskPath = Path.Combine(exeDir, relativePayloadPath);
+                if (File.Exists(diskPath))
+                {
+                    return File.ReadAllText(diskPath, Encoding.UTF8);
+                }
+            }
+            catch { }
+
+            var asm = Assembly.GetExecutingAssembly();
+            using (var stream = asm.GetManifestResourceStream(resourceName))
+            {
+                if (stream == null)
+                {
+                    throw new InvalidOperationException("Missing embedded resource: " + resourceName);
+                }
+                using (var reader = new StreamReader(stream, Encoding.UTF8))
+                {
+                    return reader.ReadToEnd();
+                }
+            }
+        }
+
+        public static PluginPreset LoadPreset()
+        {
+            string json = LoadEmbeddedOrFile("plugin-preset.json", Path.Combine("payload", "plugins", "plugin-preset.json"));
+            var serializer = new JavaScriptSerializer();
+            return serializer.Deserialize<PluginPreset>(json);
+        }
+
+        private static string GetPackagedExecutable(string appDir)
+        {
+            try
+            {
+                string pkg = Path.Combine(appDir, "discord-packaging.json");
+                if (!File.Exists(pkg)) return null;
+                string raw = File.ReadAllText(pkg, Encoding.UTF8);
+                var ser = new JavaScriptSerializer();
+                var map = ser.Deserialize<Dictionary<string, object>>(raw);
+                if (map != null && map.ContainsKey("runtime_executable"))
+                {
+                    string name = Convert.ToString(map["runtime_executable"]);
+                    if (!string.IsNullOrEmpty(name) && name.IndexOfAny(new[] { '\\', '/', ':' }) < 0)
+                    {
+                        string candidate = Path.Combine(appDir, name);
+                        if (File.Exists(candidate)) return candidate;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        private static string FindPhoenixExe(string appDir)
+        {
+            if (!Directory.Exists(appDir)) return null;
+            bool marked = File.Exists(Path.Combine(appDir, "discord_media.exe")) ||
+                          File.Exists(Path.Combine(appDir, "discord-packaging.json"));
+            if (!marked || File.Exists(Path.Combine(appDir, "Update.exe"))) return null;
+
+            string packaged = GetPackagedExecutable(appDir);
+            if (packaged != null) return packaged;
+
+            foreach (string name in ClientExeNames)
+            {
+                string p = Path.Combine(appDir, name);
+                if (File.Exists(p)) return p;
+            }
+            return null;
+        }
+
+        private static Version TryParseBuildVersion(string folderName)
+        {
+            if (string.IsNullOrEmpty(folderName) ||
+                !folderName.StartsWith("phoenix-", StringComparison.OrdinalIgnoreCase))
+            {
+                return null;
+            }
+            string raw = folderName.Substring("phoenix-".Length);
+            Version v;
+            return Version.TryParse(raw, out v) ? v : null;
+        }
+
+        public static string ResolveSunbirdHome(string appDir, out string savedPath, out string iconPath)
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string dirName = Path.GetFileName(appDir.TrimEnd('\\', '/'));
+            string parent = Path.GetDirectoryName(appDir.TrimEnd('\\', '/'));
+
+            // Mirrors Sunbird crates/inject/src/channel.rs & crates/loader/src/lib.rs
+            if (!string.IsNullOrEmpty(parent) &&
+                TryParseBuildVersion(dirName) != null &&
+                File.Exists(Path.Combine(parent, "Update.exe")))
+            {
+                savedPath = parent;
+                string appIco = Path.Combine(parent, "app.ico");
+                iconPath = File.Exists(appIco) ? appIco : Path.Combine(appDir, "Discord.exe");
+
+                string parentParent = Path.GetDirectoryName(parent);
+                string parentName = Path.GetFileName(parent);
+                string moved = Path.Combine(parentParent ?? local, parentName + "-PhoenixData");
+                string dataDir = Directory.Exists(moved) ? moved : Path.Combine(parent, "phoenix");
+                return Path.Combine(dataDir, "sunbird");
+            }
+
+            savedPath = appDir;
+            iconPath = FindPhoenixExe(appDir) ?? Path.Combine(appDir, "Discord.exe");
+            return Path.Combine(local, "DiscordPhoenix", "sunbird");
+        }
+
+        public static List<DiscordInstall> DetectInstalls()
+        {
+            var found = new List<DiscordInstall>();
+            var seenApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+
+            Action<string> tryAdd = delegate(string appDir)
+            {
+                if (string.IsNullOrEmpty(appDir) || seenApps.Contains(appDir)) return;
+                string exe = FindPhoenixExe(appDir);
+                if (exe == null) return;
+                seenApps.Add(appDir);
+
+                string savedPath;
+                string iconPath;
+                string home = ResolveSunbirdHome(appDir, out savedPath, out iconPath);
+
+                string ver = "";
+                try
+                {
+                    var fvi = FileVersionInfo.GetVersionInfo(exe);
+                    if (!string.IsNullOrEmpty(fvi.FileVersion))
+                    {
+                        ver = fvi.FileVersion.Trim();
+                    }
+                }
+                catch { }
+                if (string.IsNullOrEmpty(ver))
+                {
+                    string folder = Path.GetFileName(appDir);
+                    if (folder.StartsWith("phoenix-", StringComparison.OrdinalIgnoreCase))
+                    {
+                        ver = folder.Substring("phoenix-".Length);
+                    }
+                }
+
+                string channelLabel = Path.GetFileName(savedPath);
+                if (string.Equals(channelLabel, "app", StringComparison.OrdinalIgnoreCase))
+                {
+                    channelLabel = "DiscordPhoenix";
+                }
+                string display = string.IsNullOrEmpty(ver)
+                    ? channelLabel
+                    : string.Format("{0} ({1})", channelLabel, ver);
+
+                found.Add(new DiscordInstall
+                {
+                    AppDir = appDir,
+                    SavedPath = savedPath,
+                    SunbirdHome = home,
+                    ExePath = exe,
+                    IconPath = iconPath,
+                    Version = ver,
+                    DisplayName = display
+                });
+            };
+
+            string[] roots = new[] { local, Path.Combine(local, "Programs") };
+            foreach (string root in roots)
+            {
+                if (!Directory.Exists(root)) continue;
+                string[] subdirs;
+                try { subdirs = Directory.GetDirectories(root); } catch { continue; }
+                foreach (string dir in subdirs)
+                {
+                    tryAdd(Path.Combine(dir, "app"));
+                    tryAdd(dir);
+
+                    string[] builds;
+                    try { builds = Directory.GetDirectories(dir, "phoenix-*"); } catch { continue; }
+                    string newestDir = null;
+                    Version newestVer = null;
+                    foreach (string b in builds)
+                    {
+                        string bName = Path.GetFileName(b);
+                        Version v = TryParseBuildVersion(bName);
+                        if (v == null || FindPhoenixExe(b) == null) continue;
+                        if (newestVer == null || v > newestVer)
+                        {
+                            newestVer = v;
+                            newestDir = b;
+                        }
+                    }
+                    if (newestDir != null) tryAdd(newestDir);
+                }
+            }
+
+            return found;
+        }
+
+        public static bool IsInstalled(DiscordInstall install)
+        {
+            if (install == null) return false;
+            return PePatcher.IsPatched(install.ExePath) &&
+                   File.Exists(Path.Combine(install.AppDir, "phoenix.dll"));
+        }
+
+        public static bool HasAnyRemnant(DiscordInstall install)
+        {
+            if (install != null)
+            {
+                if (PePatcher.IsPatched(install.ExePath)) return true;
+                if (File.Exists(PePatcher.GetBackupPath(install.ExePath))) return true;
+                if (File.Exists(Path.Combine(install.AppDir, "phoenix.dll"))) return true;
+                if (Directory.Exists(install.SunbirdHome)) return true;
+            }
+            if (Directory.Exists(SunbirdBinDir)) return true;
+            if (HasLegacyPhxCordCert()) return true;
+            return false;
+        }
+
+        public static string GetActiveThemeFile(DiscordInstall install)
+        {
+            if (install == null) return null;
+            try
+            {
+                string path = Path.Combine(install.SunbirdHome, "themes.json");
+                if (!File.Exists(path)) return null;
+                var map = ParseJsonDict(File.ReadAllText(path, Encoding.UTF8));
+                if (map != null && map.ContainsKey("active") && map["active"] != null)
+                {
+                    string active = Convert.ToString(map["active"]).Trim();
+                    if (!string.IsNullOrEmpty(active) &&
+                        File.Exists(Path.Combine(install.SunbirdHome, "themes", active)))
+                    {
+                        return active;
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public static bool IsDiscordRunning(DiscordInstall install)
+        {
+            if (install == null) return false;
+            string exeName = Path.GetFileNameWithoutExtension(install.ExePath);
+            try
+            {
+                var procs = Process.GetProcessesByName(exeName);
+                foreach (var p in procs)
+                {
+                    try
+                    {
+                        string path = p.MainModule != null ? p.MainModule.FileName : null;
+                        if (!string.IsNullOrEmpty(path) &&
+                            path.StartsWith(install.SavedPath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return true;
+                        }
+                    }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static void CloseDiscordProcesses(DiscordInstall install)
+        {
+            if (install == null) return;
+            string[] names = new[]
+            {
+                Path.GetFileNameWithoutExtension(install.ExePath),
+                "Discord", "DiscordCanary", "DiscordPTB", "DiscordDevelopment",
+                "discord_media", "Discord Helper (Crash Handler)"
+            };
+            var targets = new List<Process>();
+            foreach (string n in new HashSet<string>(names, StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    foreach (var p in Process.GetProcessesByName(n))
+                    {
+                        bool match = false;
+                        try
+                        {
+                            string path = p.MainModule != null ? p.MainModule.FileName : null;
+                            if (!string.IsNullOrEmpty(path) &&
+                                path.StartsWith(install.SavedPath, StringComparison.OrdinalIgnoreCase))
+                            {
+                                match = true;
+                            }
+                        }
+                        catch { }
+                        if (match) targets.Add(p);
+                        else p.Dispose();
+                    }
+                }
+                catch { }
+            }
+
+            foreach (var p in targets)
+            {
+                try { p.Kill(); } catch { }
+            }
+            foreach (var p in targets)
+            {
+                try { p.WaitForExit(5000); } catch { }
+                p.Dispose();
+            }
+            Thread.Sleep(400);
+        }
+
+        public static byte[] DownloadBytes(string url, int timeoutMs = 45000)
+        {
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "GET";
+            req.UserAgent = "Ember/2.2";
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
+            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            using (var stream = resp.GetResponseStream())
+            using (var ms = new MemoryStream())
+            {
+                if (stream == null) throw new IOException("Empty HTTP response from " + url);
+                byte[] buf = new byte[65536];
+                int read;
+                while ((read = stream.Read(buf, 0, buf.Length)) > 0)
+                {
+                    ms.Write(buf, 0, read);
+                }
+                return ms.ToArray();
+            }
+        }
+
+        public static string DownloadText(string url, int timeoutMs = 20000)
+        {
+            return Encoding.UTF8.GetString(DownloadBytes(url, timeoutMs));
+        }
+
+        private static bool ContainsAscii(byte[] haystack, string needle)
+        {
+            byte[] pat = Encoding.ASCII.GetBytes(needle);
+            if (pat.Length == 0 || haystack.Length < pat.Length) return false;
+            int limit = haystack.Length - pat.Length;
+            for (int i = 0; i <= limit; i++)
+            {
+                bool ok = true;
+                for (int j = 0; j < pat.Length; j++)
+                {
+                    if (haystack[i + j] != pat[j])
+                    {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) return true;
+            }
+            return false;
+        }
+
+        private static void ReplaceFileSafe(string dest, byte[] bytes)
+        {
+            string dir = Path.GetDirectoryName(dest);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            string tmp = dest + ".new";
+            string old = dest + ".old";
+            File.WriteAllBytes(tmp, bytes);
+
+            try { if (File.Exists(old)) File.Delete(old); } catch { }
+            if (File.Exists(dest))
+            {
+                try
+                {
+                    File.Move(dest, old);
+                }
+                catch
+                {
+                    File.Copy(tmp, dest, true);
+                    try { File.Delete(tmp); } catch { }
+                    return;
+                }
+            }
+            try
+            {
+                File.Move(tmp, dest);
+            }
+            catch
+            {
+                if (File.Exists(old) && !File.Exists(dest))
+                {
+                    try { File.Move(old, dest); } catch { }
+                }
+                try { File.Delete(tmp); } catch { }
+                throw;
+            }
+            try { if (File.Exists(old)) File.Delete(old); } catch { }
+        }
+
+        private static void WriteUtf8NoBom(string path, string content)
+        {
+            string dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(path, content, new UTF8Encoding(false));
+        }
+
+        private static Dictionary<string, object> ParseJsonDict(string json)
+        {
+            var ser = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
+            return ser.Deserialize<Dictionary<string, object>>(json);
+        }
+
+        private static uint? ReadUint(Dictionary<string, object> map, string key)
+        {
+            if (map == null || !map.ContainsKey(key) || map[key] == null) return null;
+            try { return Convert.ToUInt32(map[key]); } catch { return null; }
+        }
+
+        private static int CompareSemver(string a, string b)
+        {
+            Version va, vb;
+            if (Version.TryParse(a, out va) && Version.TryParse(b, out vb))
+            {
+                return va.CompareTo(vb);
+            }
+            return string.CompareOrdinal(a, b);
+        }
+
+        private static string DetectImageExt(byte[] bytes)
+        {
+            if (bytes != null && bytes.Length >= 8 &&
+                bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 &&
+                bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A)
+            {
+                return ".png";
+            }
+            if (bytes != null && bytes.Length >= 3 &&
+                bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+            {
+                return ".jpg";
+            }
+            return null;
+        }
+
+        private static string SanitizeThemeStem(string raw, string fallback)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return fallback;
+            var sb = new StringBuilder();
+            foreach (char c in raw)
+            {
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '-' || c == '_')
+                {
+                    sb.Append(c);
+                }
+                else if (c == ' ')
+                {
+                    sb.Append('-');
+                }
+            }
+            string s = sb.ToString().Trim('-', '_');
+            if (string.IsNullOrEmpty(s)) return fallback;
+            if (s.Length > 40) s = s.Substring(0, 40);
+            return s;
+        }
+
+        private static string TryParseAccentHex(string css)
+        {
+            // Support --accentcolor: 80, 200, 205; or --accent-color: #50c8cd;
+            var hexMatch = Regex.Match(css, @"--(?:accent-color|accentcolor|accent)\s*:\s*(#[0-9a-fA-F]{6})\b", RegexOptions.IgnoreCase);
+            if (hexMatch.Success)
+            {
+                return hexMatch.Groups[1].Value.ToLowerInvariant();
+            }
+            var rgbMatch = Regex.Match(css, @"--(?:accentcolor|accent-color|accent)\s*:\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})", RegexOptions.IgnoreCase);
+            if (rgbMatch.Success)
+            {
+                int r, g, b;
+                if (int.TryParse(rgbMatch.Groups[1].Value, out r) &&
+                    int.TryParse(rgbMatch.Groups[2].Value, out g) &&
+                    int.TryParse(rgbMatch.Groups[3].Value, out b) &&
+                    r <= 255 && g <= 255 && b <= 255)
+                {
+                    return string.Format("#{0:x2}{1:x2}{2:x2}", r, g, b);
+                }
+            }
+            return "#50c8cd";
+        }
+
+        private static string TryParseDim(string css)
+        {
+            var m = Regex.Match(css, @"--(?:transparencyalpha|messagetransparency)\s*:\s*([0-9]*\.?[0-9]+)", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                double val;
+                if (double.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out val))
+                {
+                    val = Math.Max(0.10, Math.Min(0.85, val));
+                    return val.ToString("0.00", CultureInfo.InvariantCulture);
+                }
+            }
+            return "0.48";
+        }
+
+        private static string TryParseCssName(string css, string fallback)
+        {
+            var m = Regex.Match(css, @"@name\s+([^\r\n*]+)", RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                string name = m.Groups[1].Value.Trim();
+                if (!string.IsNullOrEmpty(name)) return name.Replace("*/", "");
+            }
+            return fallback;
+        }
+
+        private static string BuildThemeFromTemplate(string displayName, string imageFile, string dim, string panel, string accentHex)
+        {
+            string tpl = LoadEmbeddedOrFile(
+                "CustomBackground.template.css",
+                Path.Combine("payload", "themes", "CustomBackground.template.css"));
+            return tpl
+                .Replace("{{NAME}}", displayName.Replace("\r", "").Replace("\n", "").Replace("*/", ""))
+                .Replace("{{IMAGE_FILE}}", imageFile)
+                .Replace("{{DIM}}", dim)
+                .Replace("{{PANEL}}", panel)
+                .Replace("{{ACCENT}}", accentHex);
+        }
+
+        private static string StripCssComments(string css)
+        {
+            if (string.IsNullOrEmpty(css)) return "";
+            return Regex.Replace(css, @"/\*[\s\S]*?\*/", " ");
+        }
+
+        private static byte[] EnsurePngOrJpg(byte[] bytes, out string ext)
+        {
+            ext = DetectImageExt(bytes);
+            if (ext != null) return bytes;
+            // Fallback: convert BMP/GIF/TIFF/etc. via GDI+ to PNG so shader-background can load it
+            try
+            {
+                using (var ms = new MemoryStream(bytes))
+                using (var img = Image.FromStream(ms))
+                using (var outMs = new MemoryStream())
+                {
+                    img.Save(outMs, System.Drawing.Imaging.ImageFormat.Png);
+                    ext = ".png";
+                    return outMs.ToArray();
+                }
+            }
+            catch
+            {
+                ext = null;
+                return null;
+            }
+        }
+
+        public static string ConvertLegacyThemeCss(string rawCss, string stem, string imageFile)
+        {
+            string uncommented = StripCssComments(rawCss);
+            string displayName = TryParseCssName(rawCss, stem);
+            string dim = TryParseDim(uncommented);
+            string accent = TryParseAccentHex(uncommented);
+            return BuildThemeFromTemplate(displayName, imageFile, dim, "0.38", accent);
+        }
+
+        public static string ExtractLegacyBackgroundUrl(string rawCss)
+        {
+            string uncommented = StripCssComments(rawCss);
+            var m = Regex.Match(
+                uncommented,
+                @"(?:--background-image|--background|--bg-image|background-image)\s*:\s*url\(\s*['""]?(https://[^'"")\s]+)['""]?\s*\)",
+                RegexOptions.IgnoreCase);
+            return m.Success ? m.Groups[1].Value : null;
+        }
+
+        public static string ImportCustomTheme(string sunbirdHome, ThemeImportChoice choice, UiLang lang)
+        {
+            if (choice == null || choice.Kind == ThemeImportKind.None || string.IsNullOrEmpty(choice.FilePath))
+            {
+                return null;
+            }
+            bool zh = (lang == UiLang.ZhTW);
+            if (!File.Exists(choice.FilePath))
+            {
+                throw new FileNotFoundException(zh ? "找不到選擇的檔案。" : "Selected file not found.", choice.FilePath);
+            }
+
+            string themesDir = Path.Combine(sunbirdHome, "themes");
+            Directory.CreateDirectory(themesDir);
+
+            string activeThemeFile;
+            if (choice.Kind == ThemeImportKind.ImageFile)
+            {
+                byte[] rawImg = File.ReadAllBytes(choice.FilePath);
+                string ext;
+                byte[] imgBytes = EnsurePngOrJpg(rawImg, out ext);
+                if (ext == null || imgBytes == null)
+                {
+                    throw new InvalidDataException(zh
+                        ? "只支援 PNG 或 JPG/JPEG 格式的圖片檔。"
+                        : "Only PNG or JPG/JPEG image files are supported.");
+                }
+                string imgName = "custom-bg" + ext;
+                File.WriteAllBytes(Path.Combine(themesDir, imgName), imgBytes);
+
+                string fileLabel = Path.GetFileNameWithoutExtension(choice.FilePath);
+                string displayName = zh
+                    ? string.Format("自訂背景（{0}）", fileLabel)
+                    : string.Format("Custom Wallpaper ({0})", fileLabel);
+                int dimPct = (choice.DimPercent >= 10 && choice.DimPercent <= 85) ? choice.DimPercent : 48;
+                int panelPct = (choice.PanelPercent >= 0 && choice.PanelPercent <= 85) ? choice.PanelPercent : 38;
+                string dimStr = (dimPct / 100.0).ToString("0.00", CultureInfo.InvariantCulture);
+                string panelStr = (panelPct / 100.0).ToString("0.00", CultureInfo.InvariantCulture);
+                string accentHex = (!string.IsNullOrEmpty(choice.AccentHex) &&
+                    Regex.IsMatch(choice.AccentHex, @"^#[0-9a-fA-F]{6}$"))
+                    ? choice.AccentHex.ToLowerInvariant()
+                    : "#f97316";
+                string css = BuildThemeFromTemplate(displayName, imgName, dimStr, panelStr, accentHex);
+                activeThemeFile = "CustomBackground.theme.css";
+                WriteUtf8NoBom(Path.Combine(themesDir, activeThemeFile), css);
+            }
+            else
+            {
+                string rawCss = File.ReadAllText(choice.FilePath, Encoding.UTF8);
+                string origName = Path.GetFileName(choice.FilePath);
+                string stem = origName;
+                if (stem.EndsWith(".theme.css", StringComparison.OrdinalIgnoreCase))
+                {
+                    stem = stem.Substring(0, stem.Length - ".theme.css".Length);
+                }
+                else
+                {
+                    stem = Path.GetFileNameWithoutExtension(stem);
+                }
+                string safeStem = SanitizeThemeStem(stem, "ImportedTheme");
+                activeThemeFile = safeStem + ".theme.css";
+
+                bool hasNativeShader = Regex.IsMatch(StripCssComments(rawCss), @"@shader\s+background\b", RegexOptions.IgnoreCase);
+                string bgUrl = hasNativeShader ? null : ExtractLegacyBackgroundUrl(rawCss);
+
+                if (!hasNativeShader && !string.IsNullOrEmpty(bgUrl))
+                {
+                    // Auto-convert BetterDiscord / Vencord BasicBackground or ClearVision theme into native GPU wallpaper theme
+                    byte[] rawImg = DownloadBytes(bgUrl, 45000);
+                    string ext;
+                    byte[] imgBytes = EnsurePngOrJpg(rawImg, out ext);
+                    if (ext == null || imgBytes == null)
+                    {
+                        throw new InvalidDataException(zh
+                            ? "主題檔內的背景圖片連結不是有效的 PNG 或 JPG 圖片。"
+                            : "The background image URL inside the theme is not a valid PNG or JPG image.");
+                    }
+                    string imgFile = safeStem.ToLowerInvariant() + "-bg" + ext;
+                    File.WriteAllBytes(Path.Combine(themesDir, imgFile), imgBytes);
+
+                    string convertedCss = ConvertLegacyThemeCss(rawCss, stem, imgFile);
+                    WriteUtf8NoBom(Path.Combine(themesDir, activeThemeFile), convertedCss);
+                }
+                else
+                {
+                    WriteUtf8NoBom(Path.Combine(themesDir, activeThemeFile), rawCss);
+                    // Also copy sibling @image <file> if present in the same directory as the imported native theme
+                    string srcDir = Path.GetDirectoryName(choice.FilePath);
+                    if (!string.IsNullOrEmpty(srcDir))
+                    {
+                        foreach (Match im in Regex.Matches(StripCssComments(rawCss), @"@image\s+([^\r\n;]+)", RegexOptions.IgnoreCase))
+                        {
+                            string refName = im.Groups[1].Value.Trim().Trim('\'', '"');
+                            if (string.IsNullOrEmpty(refName) || refName.IndexOf("..", StringComparison.Ordinal) >= 0 ||
+                                refName.IndexOf('\\') >= 0 || refName.IndexOf('/') >= 0)
+                            {
+                                continue;
+                            }
+                            string srcImg = Path.Combine(srcDir, refName);
+                            if (File.Exists(srcImg))
+                            {
+                                File.Copy(srcImg, Path.Combine(themesDir, refName), true);
+                            }
+                        }
+                    }
+                }
+            }
+
+            var ser = new JavaScriptSerializer();
+            string themesJsonPath = Path.Combine(sunbirdHome, "themes.json");
+            var cfg = new Dictionary<string, object>();
+            if (File.Exists(themesJsonPath))
+            {
+                try
+                {
+                    var existing = ParseJsonDict(File.ReadAllText(themesJsonPath, Encoding.UTF8));
+                    if (existing != null) cfg = existing;
+                }
+                catch { }
+            }
+            cfg["active"] = activeThemeFile;
+            if (!cfg.ContainsKey("quick_css")) cfg["quick_css"] = "";
+            var settingsMap = cfg.ContainsKey("settings") ? (cfg["settings"] as Dictionary<string, object>) : null;
+            if (settingsMap == null)
+            {
+                settingsMap = new Dictionary<string, object>();
+                cfg["settings"] = settingsMap;
+            }
+            if (choice.Kind == ThemeImportKind.ImageFile)
+            {
+                // Fresh image upload uses the newly chosen accent & dimness cleanly
+                settingsMap.Remove(activeThemeFile);
+            }
+            WriteUtf8NoBom(themesJsonPath, ser.Serialize(cfg));
+            return activeThemeFile;
+        }
+
+        public static string ApplyVisualStudioLive(DiscordInstall install, ThemeImportChoice choice, UiLang lang)
+        {
+            if (install == null) throw new InvalidOperationException("No Discord installation selected.");
+            Directory.CreateDirectory(install.SunbirdHome);
+            Directory.CreateDirectory(Path.Combine(install.SunbirdHome, "themes"));
+
+            // If user picked a new image or .theme.css, import and activate it immediately
+            if (choice != null && choice.Kind != ThemeImportKind.None && !string.IsNullOrEmpty(choice.FilePath))
+            {
+                return ImportCustomTheme(install.SunbirdHome, choice, lang);
+            }
+
+            string accentHex = (choice != null && !string.IsNullOrEmpty(choice.AccentHex) &&
+                Regex.IsMatch(choice.AccentHex, @"^#[0-9a-fA-F]{6}$"))
+                ? choice.AccentHex.ToLowerInvariant()
+                : "#f97316";
+            int dimPct = (choice != null && choice.DimPercent >= 10 && choice.DimPercent <= 85)
+                ? choice.DimPercent
+                : 48;
+            int panelPct = (choice != null && choice.PanelPercent >= 0 && choice.PanelPercent <= 85)
+                ? choice.PanelPercent
+                : 38;
+            double dimVal = Math.Round(dimPct / 100.0, 2);
+            double panelVal = Math.Round(panelPct / 100.0, 2);
+
+            var ser = new JavaScriptSerializer();
+            string themesJsonPath = Path.Combine(install.SunbirdHome, "themes.json");
+            var cfg = new Dictionary<string, object>();
+            if (File.Exists(themesJsonPath))
+            {
+                try
+                {
+                    var existing = ParseJsonDict(File.ReadAllText(themesJsonPath, Encoding.UTF8));
+                    if (existing != null) cfg = existing;
+                }
+                catch { }
+            }
+
+            string active = (cfg.ContainsKey("active") && cfg["active"] != null)
+                ? Convert.ToString(cfg["active"]).Trim()
+                : null;
+            if (!string.IsNullOrEmpty(active) &&
+                File.Exists(Path.Combine(install.SunbirdHome, "themes", active)))
+            {
+                var settingsMap = cfg.ContainsKey("settings") ? (cfg["settings"] as Dictionary<string, object>) : null;
+                if (settingsMap == null)
+                {
+                    settingsMap = new Dictionary<string, object>();
+                    cfg["settings"] = settingsMap;
+                }
+                var perTheme = settingsMap.ContainsKey(active) ? (settingsMap[active] as Dictionary<string, object>) : null;
+                if (perTheme == null)
+                {
+                    perTheme = new Dictionary<string, object>();
+                    settingsMap[active] = perTheme;
+                }
+                perTheme["accent"] = accentHex;
+                perTheme["dim"] = dimVal;
+                perTheme["panel"] = panelVal;
+                if (!cfg.ContainsKey("quick_css")) cfg["quick_css"] = "";
+                WriteUtf8NoBom(themesJsonPath, ser.Serialize(cfg));
+                return active;
+            }
+            else
+            {
+                string colorCss =
+                    "/**\n" +
+                    " * @name " + (lang == UiLang.ZhTW ? "Ember 配色" : "Ember Accent") + "\n" +
+                    " * @description " + (lang == UiLang.ZhTW ? "Ember 自訂配色主題" : "Ember accent theme") + "\n" +
+                    " * @author Ember\n" +
+                    " * @version 2.2.0\n" +
+                    " * @mode dark\n" +
+                    " * @param accent color " + accentHex + " " + (lang == UiLang.ZhTW ? "主題配色" : "Accent") + "\n" +
+                    " */\n\n" +
+                    ":root {\n" +
+                    "  --accent-color: var(--param-accent);\n" +
+                    "  --interactive-background-hover: color-mix(in hsl, var(--param-accent) 16%, transparent);\n" +
+                    "  --interactive-background-selected: color-mix(in hsl, var(--param-accent) 26%, transparent);\n" +
+                    "  --interactive-background-active: color-mix(in hsl, var(--param-accent) 34%, transparent);\n" +
+                    "  --interactive-accent-background-hover: color-mix(in hsl, var(--param-accent) 22%, transparent);\n" +
+                    "  --interactive-accent-background-selected: color-mix(in hsl, var(--param-accent) 32%, transparent);\n" +
+                    "  --background-mod-subtle: color-mix(in hsl, var(--param-accent) 12%, transparent);\n" +
+                    "  --background-mod-normal: color-mix(in hsl, var(--param-accent) 20%, transparent);\n" +
+                    "  --background-mod-strong: color-mix(in hsl, var(--param-accent) 28%, transparent);\n" +
+                    "  --background-modifier-hover: color-mix(in hsl, var(--param-accent) 16%, transparent);\n" +
+                    "  --background-modifier-selected: color-mix(in hsl, var(--param-accent) 26%, transparent);\n" +
+                    "  --ui-border-color: color-mix(in hsl, var(--param-accent) 28%, transparent);\n" +
+                    "  --input-border-active: var(--param-accent);\n" +
+                    "}\n";
+                string colorFile = "EmberColor.theme.css";
+                WriteUtf8NoBom(Path.Combine(install.SunbirdHome, "themes", colorFile), colorCss);
+                cfg["active"] = colorFile;
+                if (!cfg.ContainsKey("quick_css")) cfg["quick_css"] = "";
+                if (!cfg.ContainsKey("settings")) cfg["settings"] = new Dictionary<string, object>();
+                WriteUtf8NoBom(themesJsonPath, ser.Serialize(cfg));
+                return colorFile;
+            }
+        }
+
+        public static void ClearActiveThemeLive(DiscordInstall install)
+        {
+            if (install == null) return;
+            string themesJsonPath = Path.Combine(install.SunbirdHome, "themes.json");
+            if (!File.Exists(themesJsonPath)) return;
+            try
+            {
+                var ser = new JavaScriptSerializer();
+                var cfg = ParseJsonDict(File.ReadAllText(themesJsonPath, Encoding.UTF8)) ?? new Dictionary<string, object>();
+                cfg["active"] = null;
+                cfg["quick_css"] = "";
+                WriteUtf8NoBom(themesJsonPath, ser.Serialize(cfg));
+            }
+            catch { }
+        }
+
+        public static string LocalizeJsPlugin(string rawCode, UiLang lang)
+        {
+            bool isEn = (lang == UiLang.En);
+            string s = rawCode.Replace("{{LANG}}", isEn ? "en" : "zh");
+            s = Regex.Replace(s, @"\{\{DESC:([^|}]*)\|([^}]*)\}\}", delegate(Match m)
+            {
+                return isEn ? m.Groups[2].Value : m.Groups[1].Value;
+            });
+            return s;
+        }
+
+        /// <summary>
+        /// Downgrades Sunbird's non-essential "access_gate" health check inside phoenix.dll from
+        /// Kind::Critical (0) to Kind::Feature (1). Discord Phoenix 2.0.101989+ renamed/removed the
+        /// closed-alpha "desktop_access_gate_blocked" screen, causing upstream Sunbird to pop up a
+        /// false-alarm "Sunbird - Patch Error" dialog even when all 75+ plugin hooks succeed and the
+        /// user has full official access. Real critical failures (gpui/settings/modal/gateway) stay
+        /// untouched, and Discord's own ClientAccessGate is never modified.
+        /// </summary>
+        public static bool NormalizeAccessGateHealthSeverity(byte[] dllBytes)
+        {
+            if (dllBytes == null || dllBytes.Length < 0x1000) return false;
+            if (dllBytes[0] != (byte)'M' || dllBytes[1] != (byte)'Z') return false;
+            int pe = BitConverter.ToInt32(dllBytes, 0x3C);
+            if (pe <= 0 || pe + 24 > dllBytes.Length) return false;
+            if (dllBytes[pe] != (byte)'P' || dllBytes[pe + 1] != (byte)'E') return false;
+            ushort nsec = BitConverter.ToUInt16(dllBytes, pe + 6);
+            ushort optSz = BitConverter.ToUInt16(dllBytes, pe + 20);
+            int optOff = pe + 24;
+            int secOff = optOff + optSz;
+            if (secOff + nsec * 40 > dllBytes.Length) return false;
+
+            uint textVa = 0, textPtr = 0, textSize = 0;
+            uint rdataVa = 0, rdataPtr = 0, rdataSize = 0;
+            for (int i = 0; i < nsec; i++)
+            {
+                int o = secOff + i * 40;
+                int len = 0;
+                while (len < 8 && dllBytes[o + len] != 0) len++;
+                string name = Encoding.ASCII.GetString(dllBytes, o, len);
+                uint va = BitConverter.ToUInt32(dllBytes, o + 12);
+                uint rs = BitConverter.ToUInt32(dllBytes, o + 16);
+                uint rp = BitConverter.ToUInt32(dllBytes, o + 20);
+                if (name == ".text") { textVa = va; textPtr = rp; textSize = rs; }
+                else if (name == ".rdata") { rdataVa = va; rdataPtr = rp; rdataSize = rs; }
+            }
+            if (textSize < 64 || rdataSize < 32) return false;
+            if ((long)textPtr + textSize > dllBytes.Length || (long)rdataPtr + rdataSize > dllBytes.Length) return false;
+
+            // Collect every occurrence of ASCII "access_gate" inside .rdata
+            byte[] needle = Encoding.ASCII.GetBytes("access_gate");
+            var candidateRvas = new HashSet<uint>();
+            uint rEnd = rdataPtr + rdataSize - (uint)needle.Length;
+            for (uint p = rdataPtr; p <= rEnd; p++)
+            {
+                if (dllBytes[p] != needle[0] || dllBytes[p + 6] != needle[6]) continue;
+                bool eq = true;
+                for (int j = 1; j < needle.Length; j++)
+                {
+                    if (dllBytes[p + j] != needle[j]) { eq = false; break; }
+                }
+                if (eq)
+                {
+                    candidateRvas.Add(rdataVa + (p - rdataPtr));
+                }
+            }
+            if (candidateRvas.Count == 0) return false;
+
+            // Locate the unique .text call site:
+            //   lea rcx, [rip + disp32]  -> "access_gate"
+            //   ... (<= 16 bytes) ...
+            //   mov edx, 11              (BA 0B 00 00 00)
+            //   xor r8d, r8d             (45 31 C0)       <-- Kind::Critical (0)
+            //   call health::record      (E8 rel32)       <-- target inside .text
+            var patchSites = new List<int>();
+            uint tEnd = textPtr + textSize - 24;
+            for (uint p = textPtr; p < tEnd; p++)
+            {
+                if (dllBytes[p] == 0x48 && dllBytes[p + 1] == 0x8D && dllBytes[p + 2] == 0x0D)
+                {
+                    int disp = BitConverter.ToInt32(dllBytes, (int)p + 3);
+                    long targetRva = (long)textVa + (p - textPtr) + 7L + disp;
+                    if (targetRva < 0 || targetRva > uint.MaxValue) continue;
+                    if (!candidateRvas.Contains((uint)targetRva)) continue;
+
+                    int scanLimit = Math.Min((int)(textPtr + textSize - 13), (int)p + 24);
+                    for (int q = (int)p + 7; q <= scanLimit; q++)
+                    {
+                        if (dllBytes[q] == 0xBA && dllBytes[q + 1] == 0x0B &&
+                            dllBytes[q + 2] == 0x00 && dllBytes[q + 3] == 0x00 && dllBytes[q + 4] == 0x00 &&
+                            dllBytes[q + 5] == 0x45 && dllBytes[q + 6] == 0x31 && dllBytes[q + 7] == 0xC0 &&
+                            dllBytes[q + 8] == 0xE8)
+                        {
+                            int rel = BitConverter.ToInt32(dllBytes, q + 9);
+                            long callDest = (long)(q + 8) + 5L + rel;
+                            if (callDest >= textPtr && callDest < (long)textPtr + textSize)
+                            {
+                                patchSites.Add(q + 5);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (patchSites.Count != 1) return false;
+
+            int site = patchSites[0];
+            // Replace `xor r8d, r8d` (Kind::Critical = 0) with `mov r8b, 1` (Kind::Feature = 1)
+            dllBytes[site] = 0x41;
+            dllBytes[site + 1] = 0xB0;
+            dllBytes[site + 2] = 0x01;
+            // Clear PE optional header CheckSum
+            if (optOff + 68 <= dllBytes.Length)
+            {
+                dllBytes[optOff + 64] = 0;
+                dllBytes[optOff + 65] = 0;
+                dllBytes[optOff + 66] = 0;
+                dllBytes[optOff + 67] = 0;
+            }
+            return true;
+        }
+
+        private static uint AlignUpU32(uint v, uint align)
+        {
+            if (align <= 1) return v;
+            uint rem = v % align;
+            return rem == 0 ? v : v + (align - rem);
+        }
+
+        private static bool DecodeMemStore(byte[] d, int pos, out int srcReg, out int baseReg, out int disp, out int insLen)
+        {
+            srcReg = baseReg = disp = insLen = 0;
+            if (pos + 4 >= d.Length) return false;
+            byte rex = d[pos];
+            // REX.W (0x48..0x4F) + 0x89 (mov r/m64, r64)
+            if ((rex & 0xF8) != 0x48 || d[pos + 1] != 0x89) return false;
+            byte modrm = d[pos + 2];
+            int mod = (modrm >> 6) & 3;
+            if (mod == 3) return false;
+            int reg = (((rex & 4) != 0) ? 8 : 0) | ((modrm >> 3) & 7);
+            int rm = (((rex & 1) != 0) ? 8 : 0) | (modrm & 7);
+            int p = pos + 3;
+            if ((rm & 7) == 4)
+            {
+                if (p >= d.Length) return false;
+                byte sib = d[p++];
+                int idx = (((rex & 2) != 0) ? 8 : 0) | ((sib >> 3) & 7);
+                int bas = (((rex & 1) != 0) ? 8 : 0) | (sib & 7);
+                if (idx != 4) return false; // require no scaled index (e.g. [rsp+disp] / [r12+disp])
+                if (mod == 0 && (bas & 7) == 5) return false;
+                rm = bas;
+            }
+            else if (mod == 0 && (rm & 7) == 5)
+            {
+                return false; // RIP-relative
+            }
+            if (mod == 0) { disp = 0; }
+            else if (mod == 1) { if (p >= d.Length) return false; disp = (sbyte)d[p++]; }
+            else { if (p + 4 > d.Length) return false; disp = BitConverter.ToInt32(d, p); p += 4; }
+            srcReg = reg;
+            baseReg = rm;
+            insLen = p - pos;
+            return true;
+        }
+
+        private static bool DecodeMemImm64(byte[] d, int pos, out int baseReg, out int disp, out int immOff, out int immVal)
+        {
+            baseReg = disp = immOff = immVal = 0;
+            if (pos + 7 >= d.Length) return false;
+            byte rex = d[pos];
+            // REX.W (0x48 or 0x49) + 0xC7 /0 (mov qword ptr [mem], imm32)
+            if (rex != 0x48 && rex != 0x49) return false;
+            if (d[pos + 1] != 0xC7) return false;
+            byte modrm = d[pos + 2];
+            int mod = (modrm >> 6) & 3;
+            if (mod == 3 || ((modrm >> 3) & 7) != 0) return false;
+            int rm = (((rex & 1) != 0) ? 8 : 0) | (modrm & 7);
+            int p = pos + 3;
+            if ((rm & 7) == 4)
+            {
+                if (p >= d.Length) return false;
+                byte sib = d[p++];
+                int idx = (sib >> 3) & 7;
+                int bas = (((rex & 1) != 0) ? 8 : 0) | (sib & 7);
+                if (idx != 4) return false;
+                if (mod == 0 && (bas & 7) == 5) return false;
+                rm = bas;
+            }
+            else if (mod == 0 && (rm & 7) == 5)
+            {
+                return false;
+            }
+            if (mod == 0) { disp = 0; }
+            else if (mod == 1) { if (p >= d.Length) return false; disp = (sbyte)d[p++]; }
+            else { if (p + 4 > d.Length) return false; disp = BitConverter.ToInt32(d, p); p += 4; }
+            if (p + 4 > d.Length) return false;
+            baseReg = rm;
+            immOff = p;
+            immVal = BitConverter.ToInt32(d, p);
+            return true;
+        }
+
+        private static int FindStrLenImmOffset(byte[] d, int leaOff, int origLen, int textMin, int textMax)
+        {
+            byte b0 = d[leaOff];
+            byte modrm = d[leaOff + 2];
+            int leaReg = (((b0 & 4) != 0) ? 8 : 0) | ((modrm >> 3) & 7);
+
+            // Case 1: Immediate store `mov [base+disp], leaReg` followed by `mov qword [base+disp+8], origLen`
+            int sReg, sBase, sDisp, sLen;
+            if (DecodeMemStore(d, leaOff + 7, out sReg, out sBase, out sDisp, out sLen) && sReg == leaReg)
+            {
+                int scanStart = leaOff + 7 + sLen;
+                int scanEnd = Math.Min(textMax - 8, scanStart + 44);
+                for (int k = scanStart; k < scanEnd; k++)
+                {
+                    int b2, d2, iOff, iVal;
+                    if (DecodeMemImm64(d, k, out b2, out d2, out iOff, out iVal) &&
+                        b2 == sBase && d2 == sDisp + 8 && iVal == origLen)
+                    {
+                        return iOff;
+                    }
+                }
+            }
+
+            // Case 2: Register ABI pairs (rcx/edx|eax, rdx/r8d, r8/r9d, r9/[rsp+0x20], r12/eax|r15d)
+            int back = Math.Max(textMin, leaOff - 24);
+            int fwd = Math.Min(textMax - 8, leaOff + 30);
+            if (leaReg == 1) // rcx -> edx (BA) or eax (B8)
+            {
+                for (int k = leaOff + 7; k < fwd; k++)
+                {
+                    if ((d[k] == 0xBA || d[k] == 0xB8) && BitConverter.ToInt32(d, k + 1) == origLen)
+                        return k + 1;
+                }
+                for (int k = leaOff - 1; k >= back; k--)
+                {
+                    if ((d[k] == 0xBA || d[k] == 0xB8) && BitConverter.ToInt32(d, k + 1) == origLen)
+                        return k + 1;
+                }
+            }
+            else if (leaReg == 2) // rdx -> r8d (41 B8)
+            {
+                for (int k = leaOff + 7; k < fwd; k++)
+                {
+                    if (d[k] == 0x41 && d[k + 1] == 0xB8 && BitConverter.ToInt32(d, k + 2) == origLen)
+                        return k + 2;
+                }
+                for (int k = leaOff - 2; k >= back; k--)
+                {
+                    if (d[k] == 0x41 && d[k + 1] == 0xB8 && BitConverter.ToInt32(d, k + 2) == origLen)
+                        return k + 2;
+                }
+            }
+            else if (leaReg == 8) // r8 -> r9d (41 B9)
+            {
+                for (int k = leaOff + 7; k < fwd; k++)
+                {
+                    if (d[k] == 0x41 && d[k + 1] == 0xB9 && BitConverter.ToInt32(d, k + 2) == origLen)
+                        return k + 2;
+                }
+                for (int k = leaOff - 2; k >= back; k--)
+                {
+                    if (d[k] == 0x41 && d[k + 1] == 0xB9 && BitConverter.ToInt32(d, k + 2) == origLen)
+                        return k + 2;
+                }
+            }
+            else if (leaReg == 9) // r9 -> [rsp+0x20]
+            {
+                for (int k = back; k < fwd; k++)
+                {
+                    int b2, d2, iOff, iVal;
+                    if (DecodeMemImm64(d, k, out b2, out d2, out iOff, out iVal) &&
+                        b2 == 4 && d2 == 0x20 && iVal == origLen)
+                    {
+                        return iOff;
+                    }
+                }
+            }
+            else if (leaReg == 12) // r12 (update_state / tabs) -> mov eax, origLen or mov r15d, origLen right before
+            {
+                for (int k = leaOff - 5; k >= back; k--)
+                {
+                    if (d[k] == 0xB8 && BitConverter.ToInt32(d, k + 1) == origLen)
+                        return k + 1;
+                    if (k + 6 <= leaOff && d[k] == 0x41 && d[k + 1] == 0xBF && BitConverter.ToInt32(d, k + 2) == origLen)
+                        return k + 2;
+                }
+            }
+
+            return -1;
+        }
+
+        private static bool MatchesAsciiAt(byte[] d, int off, string ascii)
+        {
+            if (off < 0 || off + ascii.Length > d.Length) return false;
+            for (int i = 0; i < ascii.Length; i++)
+            {
+                if (d[off + i] != (byte)ascii[i]) return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Appends `.ember` (read-only UTF-8 strings + 99-plugin ZH lookup table) and `.emberx` (PIC x86-64
+        /// trampoline for `card_text`) PE64 sections to `phoenix.dll`, localizing:
+        /// - Settings sidebar category + 5 tabs
+        /// - All 5 Settings pages (General, Plugins, Themes, Catalog, Updater)
+        /// - Catalog `Install` / `Reinstall` buttons (`安裝` / `重新安裝`)
+        /// - All 96 official catalog plugins + 3 Ember plugins (title & description in both Plugins & Catalog tabs)
+        /// Build-independent via string anchors + Windows x64 ABI pair verification; returns original bytes if unsafe.
+        /// </summary>
+        public static byte[] LocalizePhoenixDllZh(byte[] origBytes, out int patchedSites)
+        {
+            patchedSites = 0;
+            if (origBytes == null || origBytes.Length < 0x1000) return origBytes;
+            if (origBytes[0] != (byte)'M' || origBytes[1] != (byte)'Z') return origBytes;
+            int pe = BitConverter.ToInt32(origBytes, 0x3C);
+            if (pe <= 0 || pe + 24 > origBytes.Length) return origBytes;
+            if (origBytes[pe] != (byte)'P' || origBytes[pe + 1] != (byte)'E') return origBytes;
+            ushort nsec = BitConverter.ToUInt16(origBytes, pe + 6);
+            ushort optSz = BitConverter.ToUInt16(origBytes, pe + 20);
+            int optOff = pe + 24;
+            if (optSz < 112 || optOff + optSz > origBytes.Length) return origBytes;
+            if (BitConverter.ToUInt16(origBytes, optOff) != 0x20B) return origBytes; // PE64 only
+            ulong imageBase = BitConverter.ToUInt64(origBytes, optOff + 24);
+            uint secAlign = BitConverter.ToUInt32(origBytes, optOff + 32);
+            uint fileAlign = BitConverter.ToUInt32(origBytes, optOff + 36);
+            uint sizeOfHeaders = BitConverter.ToUInt32(origBytes, optOff + 60);
+            int secOff = optOff + optSz;
+            if (secOff + (nsec + 2) * 40 > (int)sizeOfHeaders) return origBytes;
+
+            uint textVa = 0, textPtr = 0, textSize = 0;
+            uint rdataVa = 0, rdataPtr = 0, rdataSize = 0;
+            uint maxEndVa = 0;
+            for (int i = 0; i < nsec; i++)
+            {
+                int o = secOff + i * 40;
+                int len = 0;
+                while (len < 8 && origBytes[o + len] != 0) len++;
+                string name = Encoding.ASCII.GetString(origBytes, o, len);
+                if (name == ".ember" || name == ".emberx") return origBytes; // already localized
+                uint vs = BitConverter.ToUInt32(origBytes, o + 8);
+                uint va = BitConverter.ToUInt32(origBytes, o + 12);
+                uint rs = BitConverter.ToUInt32(origBytes, o + 16);
+                uint rp = BitConverter.ToUInt32(origBytes, o + 20);
+                uint endVa = va + Math.Max(vs, rs);
+                if (endVa > maxEndVa) maxEndVa = endVa;
+                if (name == ".text") { textVa = va; textPtr = rp; textSize = rs; }
+                else if (name == ".rdata") { rdataVa = va; rdataPtr = rp; rdataSize = rs; }
+            }
+            if (textSize < 256 || rdataSize < 256) return origBytes;
+
+            // Index RIP-relative LEA instructions in .text pointing into .rdata
+            var leaMap = new Dictionary<uint, List<uint>>();
+            for (uint i = 0; i + 7 <= textSize; i++)
+            {
+                uint f = textPtr + i;
+                byte b0 = origBytes[f];
+                if ((b0 == 0x48 || b0 == 0x4C) && origBytes[f + 1] == 0x8D && (origBytes[f + 2] & 0xC7) == 0x05)
+                {
+                    int disp = BitConverter.ToInt32(origBytes, (int)(f + 3));
+                    long target = (long)(textVa + i + 7) + disp;
+                    if (target >= rdataVa && target < (long)rdataVa + rdataSize)
+                    {
+                        uint tr = (uint)target;
+                        List<uint> list;
+                        if (!leaMap.TryGetValue(tr, out list))
+                        {
+                            list = new List<uint>();
+                            leaMap[tr] = list;
+                        }
+                        list.Add(textVa + i);
+                    }
+                }
+            }
+
+            // Prepare `.ember` string table (NUL-terminated, 4-byte aligned)
+            uint emberVa = AlignUpU32(maxEndVa, secAlign);
+            var pool = new List<byte>(16384);
+            var internPool = new Dictionary<string, KeyValuePair<uint, int>>(StringComparer.Ordinal);
+            Func<string, KeyValuePair<uint, int>> addStr = delegate(string zh)
+            {
+                KeyValuePair<uint, int> existing;
+                if (internPool.TryGetValue(zh, out existing)) return existing;
+                while ((pool.Count & 3) != 0) pool.Add(0);
+                uint rva = emberVa + (uint)pool.Count;
+                byte[] utf8 = Encoding.UTF8.GetBytes(zh);
+                pool.AddRange(utf8);
+                pool.Add(0);
+                var entry = new KeyValuePair<uint, int>(rva, utf8.Length);
+                internPool[zh] = entry;
+                return entry;
+            };
+
+            // Work on a mutable copy (we resize once we know exact pool & trampoline sizes)
+            byte[] work = (byte[])origBytes.Clone();
+            string rdataLatin = Encoding.GetEncoding(28591).GetString(work, (int)rdataPtr, (int)rdataSize);
+            int textMin = (int)textPtr;
+            int textMax = (int)(textPtr + textSize);
+            int sites = 0;
+
+            Func<string, List<uint>> findRvas = delegate(string s)
+            {
+                var rvas = new List<uint>();
+                int pos = 0;
+                while ((pos = rdataLatin.IndexOf(s, pos, StringComparison.Ordinal)) >= 0)
+                {
+                    rvas.Add(rdataVa + (uint)pos);
+                    pos++;
+                }
+                return rvas;
+            };
+
+            Action<uint, int, string> patchLeaAt = delegate(uint leaRva, int origLen, string zh)
+            {
+                int lf = (int)(textPtr + (leaRva - textVa));
+                int lenOff = FindStrLenImmOffset(work, lf, origLen, textMin, textMax);
+                if (lenOff < 0) return;
+                var z = addStr(zh);
+                int newDisp = (int)((long)z.Key - (long)(leaRva + 7));
+                Array.Copy(BitConverter.GetBytes(newDisp), 0, work, lf + 3, 4);
+                Array.Copy(BitConverter.GetBytes(z.Value), 0, work, lenOff, 4);
+                sites++;
+            };
+
+            // Locate anchor LEAs for scoped shared strings
+            uint anchorSettingsHeading = 0;
+            uint anchorReloadAll = 0;
+            uint anchorStaffUnlock = 0;
+            uint anchorBrokenPlugin = 0;
+            uint anchorReinstall = 0;
+            uint anchorThemeCardEdit = 0;
+            foreach (uint r in findRvas("Sunbird Settings"))
+            {
+                if (leaMap.ContainsKey(r) && leaMap[r].Count > 0) { anchorSettingsHeading = leaMap[r][0]; break; }
+            }
+            foreach (uint r in findRvas("Reload All"))
+            {
+                if (leaMap.ContainsKey(r) && leaMap[r].Count > 0) { anchorReloadAll = leaMap[r][0]; break; }
+            }
+            foreach (uint r in findRvas("Staff Unlock"))
+            {
+                if (leaMap.ContainsKey(r) && leaMap[r].Count > 0) { anchorStaffUnlock = leaMap[r][0]; break; }
+            }
+            foreach (uint r in findRvas("Broken on this Discord build"))
+            {
+                if (leaMap.ContainsKey(r) && leaMap[r].Count > 0) { anchorBrokenPlugin = leaMap[r][0]; break; }
+            }
+            foreach (uint r in findRvas("Reinstall"))
+            {
+                if (leaMap.ContainsKey(r) && leaMap[r].Count > 0) { anchorReinstall = leaMap[r][0]; break; }
+            }
+            foreach (uint r in findRvas("Delete"))
+            {
+                if (leaMap.ContainsKey(r) && leaMap[r].Count == 1) { anchorThemeCardEdit = leaMap[r][0]; break; }
+            }
+
+            // 1. Patch Tab::title static pointer + length table in .rdata
+            for (uint off = 8; off + 40 <= rdataSize; off += 8)
+            {
+                int f = (int)(rdataPtr + off);
+                if (work[f - 8] != 7 || work[f - 6] != 14 || work[f - 5] != 7 || work[f - 4] != 7) continue;
+                ulong p0 = BitConverter.ToUInt64(work, f);
+                ulong p1 = BitConverter.ToUInt64(work, f + 8);
+                ulong p2 = BitConverter.ToUInt64(work, f + 16);
+                ulong p3 = BitConverter.ToUInt64(work, f + 24);
+                ulong p4 = BitConverter.ToUInt64(work, f + 32);
+                if (p1 != 0) continue;
+                ulong lo = imageBase + rdataVa, hi = lo + rdataSize;
+                if (p0 < lo || p0 >= hi || p2 < lo || p2 >= hi || p3 < lo || p3 >= hi || p4 < lo || p4 >= hi) continue;
+                int o0 = (int)(rdataPtr + (uint)(p0 - lo));
+                int o2 = (int)(rdataPtr + (uint)(p2 - lo));
+                int o3 = (int)(rdataPtr + (uint)(p3 - lo));
+                int o4 = (int)(rdataPtr + (uint)(p4 - lo));
+                if (MatchesAsciiAt(work, o0, "Plugins") &&
+                    MatchesAsciiAt(work, o2, "Plugin Catalog") &&
+                    MatchesAsciiAt(work, o3, "Sunbird") &&
+                    MatchesAsciiAt(work, o4, "Updater"))
+                {
+                    var zPlugins = addStr("插件管理");
+                    var zCatalog = addStr("插件商店");
+                    var zGeneral = addStr("一般設定");
+                    var zUpdater = addStr("檢查更新");
+                    work[f - 8] = (byte)zPlugins.Value;
+                    work[f - 6] = (byte)zCatalog.Value;
+                    work[f - 5] = (byte)zGeneral.Value;
+                    work[f - 4] = (byte)zUpdater.Value;
+                    Array.Copy(BitConverter.GetBytes(imageBase + zPlugins.Key), 0, work, f, 8);
+                    Array.Copy(BitConverter.GetBytes(imageBase + zCatalog.Key), 0, work, f + 16, 8);
+                    Array.Copy(BitConverter.GetBytes(imageBase + zGeneral.Key), 0, work, f + 24, 8);
+                    Array.Copy(BitConverter.GetBytes(imageBase + zUpdater.Key), 0, work, f + 32, 8);
+                    sites += 4;
+                    break;
+                }
+            }
+
+            // 2. Patch inline `Themes` sidebar rows (`lea rcx, "Themes"; mov eax, 6`) & Themes grid title (`lea r8`)
+            foreach (uint r in findRvas("Themes"))
+            {
+                if (!leaMap.ContainsKey(r)) continue;
+                foreach (uint lr in leaMap[r])
+                {
+                    int lf = (int)(textPtr + (lr - textVa));
+                    byte b0 = work[lf], mr = work[lf + 2];
+                    int reg = (((b0 & 4) != 0) ? 8 : 0) | ((mr >> 3) & 7);
+                    if (reg == 1 || reg == 8) patchLeaAt(lr, 6, "外觀主題");
+                }
+            }
+
+            // 3. Patch scoped shared strings ("Sunbird", "Developer", "Plugins" grid, "Plugin Catalog" grid)
+            foreach (uint r in findRvas("Sunbird"))
+            {
+                if (!leaMap.ContainsKey(r)) continue;
+                foreach (uint lr in leaMap[r])
+                {
+                    if (anchorSettingsHeading != 0 && Math.Abs((long)lr - (long)anchorSettingsHeading) < 1024)
+                    {
+                        patchLeaAt(lr, 7, "一般設定");
+                    }
+                    else if (anchorReloadAll != 0 && lr < anchorReloadAll && (anchorReloadAll - lr) < 4096)
+                    {
+                        int lf = (int)(textPtr + (lr - textVa));
+                        if (work[lf] == 0x4C && ((work[lf + 2] >> 3) & 7) == 0) // lea r8
+                            patchLeaAt(lr, 7, "Ember");
+                    }
+                }
+            }
+            foreach (uint r in findRvas("Developer"))
+            {
+                if (!leaMap.ContainsKey(r)) continue;
+                foreach (uint lr in leaMap[r])
+                {
+                    if (anchorStaffUnlock != 0 && Math.Abs((long)lr - (long)anchorStaffUnlock) < 4096)
+                    {
+                        patchLeaAt(lr, 9, "開發者");
+                    }
+                }
+            }
+            foreach (uint r in findRvas("Plugins"))
+            {
+                if (!leaMap.ContainsKey(r)) continue;
+                foreach (uint lr in leaMap[r])
+                {
+                    int lf = (int)(textPtr + (lr - textVa));
+                    if (work[lf] == 0x4C && ((work[lf + 2] >> 3) & 7) == 0) // lea r8 (grid title)
+                        patchLeaAt(lr, 7, "已安裝插件");
+                }
+            }
+            foreach (uint r in findRvas("Plugin Catalog"))
+            {
+                if (!leaMap.ContainsKey(r)) continue;
+                foreach (uint lr in leaMap[r])
+                {
+                    int lf = (int)(textPtr + (lr - textVa));
+                    if (work[lf] == 0x4C && ((work[lf + 2] >> 3) & 7) == 0) // lea r8 (grid title)
+                        patchLeaAt(lr, 14, "插件商店");
+                }
+            }
+
+            // 3b. Patch Catalog `Reinstall` / `Install` button pair (`lea rax, "Reinstall"; lea r15, "Install"` + `lea rdi, [rax*2+7]`)
+            if (anchorReinstall != 0)
+            {
+                int rf = (int)(textPtr + (anchorReinstall - textVa));
+                int inf = rf + 7;
+                if (inf + 7 <= textMax &&
+                    (work[inf] == 0x48 || work[inf] == 0x4C) && work[inf + 1] == 0x8D && (work[inf + 2] & 0xC7) == 0x05)
+                {
+                    int inDisp = BitConverter.ToInt32(work, inf + 3);
+                    long inTarget = (long)(anchorReinstall + 14) + inDisp;
+                    if (inTarget >= rdataVa && inTarget + 7 <= (long)rdataVa + rdataSize &&
+                        MatchesAsciiAt(work, (int)(rdataPtr + (uint)(inTarget - rdataVa)), "Install"))
+                    {
+                        // Scan forward for `48 8D 3C 45 07 00 00 00` (`lea rdi, [rax*2 + 7]`)
+                        int scanEnd = Math.Min(textMax - 8, rf + 0x380);
+                        for (int k = inf + 7; k < scanEnd; k++)
+                        {
+                            if (work[k] == 0x48 && work[k + 1] == 0x8D && work[k + 2] == 0x3C && work[k + 3] == 0x45 &&
+                                work[k + 4] == 0x07 && work[k + 5] == 0x00 && work[k + 6] == 0x00 && work[k + 7] == 0x00)
+                            {
+                                var zReinstall = addStr("重新安裝"); // 12 bytes
+                                var zInstall = addStr("安裝");       // 6 bytes
+                                int dRe = (int)((long)zReinstall.Key - (long)(anchorReinstall + 7));
+                                int dIn = (int)((long)zInstall.Key - (long)(anchorReinstall + 14));
+                                Array.Copy(BitConverter.GetBytes(dRe), 0, work, rf + 3, 4);
+                                Array.Copy(BitConverter.GetBytes(dIn), 0, work, inf + 3, 4);
+                                // Replace `lea rdi, [rax*2 + 7]` (8B) with `imul edi, eax, 6; add edi, 6; nop; nop` (8B)
+                                byte diff = (byte)(zReinstall.Value - zInstall.Value);
+                                byte baseLen = (byte)zInstall.Value;
+                                work[k + 0] = 0x6B; work[k + 1] = 0xF8; work[k + 2] = diff;
+                                work[k + 3] = 0x83; work[k + 4] = 0xC7; work[k + 5] = baseLen;
+                                work[k + 6] = 0x90; work[k + 7] = 0x90;
+                                sites += 2;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Patch unique UI strings across Settings sidebar, Hero, General, Plugins, Themes, Catalog, Updater
+            var uiMap = new KeyValuePair<string, string>[]
+            {
+                new KeyValuePair<string, string>("Sunbird Settings", "Ember 設定"),
+                new KeyValuePair<string, string>("Reload All", "全部重載"),
+                new KeyValuePair<string, string>("DevTools", "開發者工具"),
+                new KeyValuePair<string, string>("Safe mode: plugins off", "安全模式：插件已停用"),
+                new KeyValuePair<string, string>("Search for a plugin...", "搜尋插件…"),
+                new KeyValuePair<string, string>("Nothing here", "沒有符合的項目"),
+
+                // General tab
+                new KeyValuePair<string, string>("Startup", "啟動設定"),
+                new KeyValuePair<string, string>("Staff Unlock", "解鎖官方內部設定"),
+                new KeyValuePair<string, string>("Unlock Discord staff-only settings, experiments, and internal developer menus.", "啟用 Discord 內部實驗功能與開發者選單。"),
+                new KeyValuePair<string, string>("Developer Mode", "開發者模式"),
+                new KeyValuePair<string, string>("Unlock unsupported options such as installing any Windows Discord build from manifests. You will not receive support while this is enabled.", "解鎖進階選項（例如安裝指定版本的 Discord 封裝）。啟用期間不提供支援。"),
+                new KeyValuePair<string, string>("Runtime Console & DevTools", "開發者主控台"),
+                new KeyValuePair<string, string>("Safe Mode", "安全模式"),
+                new KeyValuePair<string, string>("Restart Discord with every plugin off for one start, to find one that crashes or freezes it. Your plugin choices are kept.", "暫時停用全部插件並重開一次以排查問題，原有設定不會遺失。"),
+                new KeyValuePair<string, string>("Restart Without Plugins", "無插件重啟"),
+                new KeyValuePair<string, string>("Start Sunbird on login", "開機自動啟動"),
+                new KeyValuePair<string, string>("Open Discord with Sunbird when you sign in to your computer.", "登入 Windows 時自動啟動含插件的 Discord。"),
+                new KeyValuePair<string, string>("Start minimized on login", "開機時最小化啟動"),
+                new KeyValuePair<string, string>("Open Discord in the system tray when Sunbird starts at Windows sign-in.", "開機自動啟動時將 Discord 縮小至系統匣。"),
+                new KeyValuePair<string, string>("Auto-update Sunbird on launch", "啟動時自動檢查更新"),
+                new KeyValuePair<string, string>("Download the newest Sunbird loader each time the launcher starts Discord.", "啟動時自動檢查底層引擎更新。"),
+                new KeyValuePair<string, string>("Patch Health", "相容狀態"),
+
+                // Plugins tab
+                new KeyValuePair<string, string>("Show All", "顯示全部"),
+                new KeyValuePair<string, string>("Show Enabled", "只顯示已啟用"),
+                new KeyValuePair<string, string>("Show Disabled", "只顯示已停用"),
+                new KeyValuePair<string, string>("Enable All", "全部啟用"),
+                new KeyValuePair<string, string>("Disable All", "全部停用"),
+                new KeyValuePair<string, string>("Install from URL", "從網址安裝"),
+                new KeyValuePair<string, string>("Install from File", "從檔案安裝"),
+                new KeyValuePair<string, string>("Open Plugins Folder", "開啟插件資料夾"),
+                new KeyValuePair<string, string>("Import Plugin List", "匯入插件清單"),
+                new KeyValuePair<string, string>("Export Plugin List", "匯出插件清單"),
+                new KeyValuePair<string, string>("No plugins match the current filters.", "找不到符合篩選條件的插件。"),
+                new KeyValuePair<string, string>("Broken on this Discord build", "此 Discord 版本暫不支援"),
+
+                // Themes tab
+                new KeyValuePair<string, string>("One theme shows at a time. Turning it off brings back Discord's colors.", "同時僅套用一個主題，關閉開關即可恢復原版配色。"),
+                new KeyValuePair<string, string>("Open Themes Folder", "開啟主題資料夾"),
+                new KeyValuePair<string, string>("Import a .theme.css file or link, or put one in the themes folder.", "可匯入 .theme.css 主題檔，或直接放入主題資料夾。"),
+
+                // Catalog tab
+                new KeyValuePair<string, string>("Desktop Ready", "支援桌面版"),
+                new KeyValuePair<string, string>("Partial Desktop Support", "部分支援桌面版"),
+                new KeyValuePair<string, string>("Add Repository", "新增插件來源"),
+                new KeyValuePair<string, string>("Hide Installed", "隱藏已安裝"),
+                new KeyValuePair<string, string>("Fetching catalog...", "正在載入插件清單…"),
+                new KeyValuePair<string, string>("Could not reach catalog", "無法連線至插件商店"),
+                new KeyValuePair<string, string>("Plugin Repositories", "第三方插件來源"),
+
+                // Updater tab
+                new KeyValuePair<string, string>("Sunbird Updates", "引擎更新"),
+                new KeyValuePair<string, string>("Check for Updates", "檢查更新"),
+                new KeyValuePair<string, string>("Apply Updates", "套用更新"),
+                new KeyValuePair<string, string>("Restart Sunbird", "重新啟動"),
+                new KeyValuePair<string, string>("Checking for updates...", "正在檢查更新…"),
+                new KeyValuePair<string, string>("Prerelease Channel", "搶先測試版通道"),
+                new KeyValuePair<string, string>("Restart Needed", "需要重新啟動"),
+                new KeyValuePair<string, string>("Sunbird Discord Server", "底層引擎官方群組"),
+                new KeyValuePair<string, string>("Get help, report bugs, and follow new releases.", "回報相容問題與追蹤底層引擎更新。"),
+                new KeyValuePair<string, string>("Join Server", "加入伺服器")
+            };
+
+            foreach (var kv in uiMap)
+            {
+                foreach (uint r in findRvas(kv.Key))
+                {
+                    if (!leaMap.ContainsKey(r)) continue;
+                    foreach (uint lr in leaMap[r])
+                    {
+                        patchLeaAt(lr, kv.Key.Length, kv.Value);
+                    }
+                }
+            }
+
+            // 5. Locate shared `card_text` called exactly once in catalog::item_card, plugins::card, and themes::card,
+            //    build the 99-plugin ZH lookup table inside `.ember`, and redirect catalog & plugins calls via `.emberx`
+            uint cardTextTarget = 0;
+            uint catalogCardCallRva = 0;
+            uint pluginsCardCallRva = 0;
+            if (anchorReinstall != 0 && anchorBrokenPlugin != 0 && anchorThemeCardEdit != 0)
+            {
+                Func<uint, uint, Dictionary<uint, List<uint>>> scanCalls = delegate(uint vaStart, uint vaEnd)
+                {
+                    var m = new Dictionary<uint, List<uint>>();
+                    uint lo = Math.Max(textVa, vaStart);
+                    uint hi = Math.Min(textVa + textSize - 5, vaEnd);
+                    for (uint va = lo; va < hi; va++)
+                    {
+                        int f = (int)(textPtr + (va - textVa));
+                        if (work[f] != 0xE8) continue;
+                        int rel = BitConverter.ToInt32(work, f + 1);
+                        long dst = (long)(va + 5) + rel;
+                        if (dst < textVa || dst >= (long)textVa + textSize) continue;
+                        uint d = (uint)dst;
+                        List<uint> list;
+                        if (!m.TryGetValue(d, out list)) { list = new List<uint>(); m[d] = list; }
+                        list.Add(va);
+                    }
+                    return m;
+                };
+                var cCat = scanCalls(anchorReinstall > 0x380 ? anchorReinstall - 0x380 : textVa, anchorReinstall);
+                var cPlg = scanCalls(anchorBrokenPlugin, anchorBrokenPlugin + 0x260);
+                var cThm = scanCalls(anchorThemeCardEdit > 0x680 ? anchorThemeCardEdit - 0x680 : textVa, anchorThemeCardEdit);
+                foreach (var kv in cCat)
+                {
+                    if (kv.Value.Count == 1 &&
+                        cPlg.ContainsKey(kv.Key) && cPlg[kv.Key].Count == 1 &&
+                        cThm.ContainsKey(kv.Key) && cThm[kv.Key].Count == 1)
+                    {
+                        cardTextTarget = kv.Key;
+                        catalogCardCallRva = kv.Value[0];
+                        pluginsCardCallRva = cPlg[kv.Key][0];
+                        break;
+                    }
+                }
+            }
+
+            byte[] trampCode = null;
+            if (cardTextTarget != 0 && catalogCardCallRva != 0 && pluginsCardCallRva != 0)
+            {
+                string[,] pluginZh = new string[,]
+                {
+                    { "always-expand-roles", "自動展開身分組", "在個人資料彈窗中自動展開完整身分組清單" },
+                    { "always-super", "預設超級回應", "每次新增表情回應時皆以超級回應送出" },
+                    { "anonymise-file-names", "匿名附件檔名", "上傳檔案時自動隨機更名並保留副檔名" },
+                    { "better-folders", "資料夾側邊欄", "將開啟的伺服器資料夾顯示於側邊欄並可自訂圖示" },
+                    { "bigger-stream-preview", "放大直播預覽", "從右鍵選單以全尺寸預覽他人的直播畫面" },
+                    { "block-keywords", "關鍵字過濾", "自動隱藏包含指定關鍵字或規則的訊息" },
+                    { "blur-nsfw", "NSFW 媒體模糊", "模糊限制級頻道的圖片、影片與 GIF，點擊才顯示" },
+                    { "call-timer", "通話計時器", "在語音通話中顯示已通話時間（需重啟生效）" },
+                    { "character-counter", "輸入字數統計", "在聊天輸入欄旁固定顯示目前字數／上限" },
+                    { "clear-urls", "清除網址追蹤碼", "自動移除收發連結中的追蹤參數" },
+                    { "collapse-channels", "收合頻道列表", "透過頂部按鈕或快捷鍵收合與展開左側頻道欄" },
+                    { "copy-user-urls", "複製用戶連結", "在使用者與訊息選單新增「複製用戶連結」" },
+                    { "ctrl-enter-send", "Ctrl+Enter 傳送", "改為 Enter 換行、Ctrl+Enter 送出訊息" },
+                    { "custom-idle", "自訂閒置時間", "調整無操作多久後切換為閒置狀態，或永不閒置" },
+                    { "custom-sounds", "自訂音效", "靜音或替換各項 Discord 提示音效（已播放音效需重啟套用）" },
+                    { "custom-timestamps", "自訂時間格式", "依自訂格式顯示訊息時間，可包含秒數" },
+                    { "dearrow", "YouTube 標題淨化", "使用 DeArrow 替換 YouTube 嵌入預覽的標題與縮圖" },
+                    { "desktop-themes", "外觀主題引擎", "支援桌面版即時載入 .theme.css 外觀主題" },
+                    { "disable-call-idle", "停用語音閒置踢出", "防止私訊通話獨處 3 分鐘自動掛斷或被移至掛機頻道" },
+                    { "double-click-voice-channel", "雙擊加入語音", "改為雙擊語音頻道才加入，避免誤觸" },
+                    { "edit-users", "自訂他人暱稱", "為聯絡人設定僅自己可見的備註名稱（右鍵或 /editname）" },
+                    { "emoji-spam", "連續表情回應", "批次為訊息加上一組表情符號或字母回應" },
+                    { "fakenitro", "免費 Nitro 輔助", "解鎖串流畫質與主題圖示，並以連結傳送與還原跨群表情貼圖" },
+                    { "fake-profile-themes", "個人檔案配色", "顯示透過自介隱藏編碼設定的自訂個人檔案主題色" },
+                    { "favorite-anything", "任意媒體收藏", "為圖片、圖片連結與影片加上如同 GIF 的收藏星號" },
+                    { "fix-embeds", "修復社群預覽", "自動轉換 X/Twitter、Instagram、TikTok 等連結讓預覽正常顯示" },
+                    { "font-changer", "自訂字體", "更換 Discord 桌面版介面顯示字體" },
+                    { "game-activity-toggle", "遊戲狀態快捷鍵", "在麥克風靜音鈕旁新增遊戲動態顯示開關" },
+                    { "gif-names", "GIF 快捷名稱", "為收藏 GIF 命名，輸入 :名稱: 即可快速傳送" },
+                    { "gif-paste", "GIF 貼入輸入框", "點選 GIF 時改為貼到輸入框而非立刻送出" },
+                    { "gif-provider-switcher", "切換 GIF 搜尋來源", "可自由切換 Tenor、Giphy 或 Klipy 搜尋 GIF" },
+                    { "gif-shuffle", "隨機收藏 GIF", "在 GIF 選單新增按鈕，隨機傳送一張收藏 GIF" },
+                    { "global-badges", "跨平台徽章顯示", "在個人資料上顯示其他 Discord 擴充工具的使用者徽章" },
+                    { "hide-composer-buttons", "隱藏輸入欄多餘按鈕", "隱藏訊息輸入列中的贈禮、語音訊息等按鈕" },
+                    { "hide-media", "隱藏媒體預覽", "預設隱藏附件、連結預覽與貼圖，點擊後再顯示" },
+                    { "horizontal-server-list", "橫向伺服器列", "將伺服器清單改為顯示在視窗頂部或底部" },
+                    { "ignore-calls", "略過來電提示", "將指定聯絡人、群組或全部來電設為靜音" },
+                    { "image-zoom", "圖片放大鏡", "在圖片檢視器按住左鍵放大，滾輪縮放倍率、Shift+滾輪調鏡片大小" },
+                    { "keyword-notify", "關鍵字提醒", "在指定伺服器出現設定的關鍵字或規則時發送通知" },
+                    { "member-count", "伺服器人數統計", "滑鼠移到伺服器圖示時顯示總人數與線上人數" },
+                    { "mention-avatars", "提及顯示頭像", "在使用者提及旁顯示頭像，在身分組提及旁顯示圖示" },
+                    { "message-latency", "訊息延遲標記", "傳送耗時過長的訊息會在標題列顯示時鐘標記" },
+                    { "message-logger", "防撤回與編輯紀錄", "保留已被刪除的訊息與編輯前後歷史紀錄" },
+                    { "message-tags", "常用訊息標籤", "將常用文字存成標籤，用 /名稱 送出或 /tags 管理" },
+                    { "middle-click-autoscroll", "中鍵自動捲動", "點擊滑鼠中鍵開啟平滑自動捲動列表" },
+                    { "more-quick-reactions", "更多快速回應", "在訊息懸停工具列顯示更多常用表情按鈕" },
+                    { "native-titlebar", "系統原生標題列", "使用系統標題列取代 Discord 自訂視窗按鈕（僅 Linux）" },
+                    { "new-guild-settings", "新伺服器預設靜音", "加入新伺服器時自動套用預設靜音與通知規則" },
+                    { "no-accidental-calls", "防止誤按通話", "隱藏私訊頁面上方的語音／視訊通話按鈕" },
+                    { "no-ads", "隱藏推銷與 Nitro 廣告", "隱藏私訊列表的 Nitro、商店、任務與輸入框贈禮鈕" },
+                    { "no-animations", "減少介面動畫", "關閉多項 Discord 介面過場與動態效果" },
+                    { "no-blocked-messages", "徹底隱藏封鎖訊息", "完全隱藏已封鎖（及可選已忽略）使用者的訊息摺疊列" },
+                    { "no-f1", "停用 F1 說明頁", "防止誤按 F1 鍵跳出 Discord 說明網頁" },
+                    { "no-haptics", "關閉震動回饋", "停用應用程式內的觸覺與震動回饋" },
+                    { "no-pending-count", "隱藏待處理紅點", "隱藏好友邀請與陌生訊息請求的數字徽章" },
+                    { "no-profile-themes", "關閉個人檔案特效", "移除個人資料主題配色、頭像裝飾與特效" },
+                    { "no-reply-mention", "回覆預設不標註", "回覆他人訊息時預設關閉 @ 提及通知" },
+                    { "no-telemetry", "隱私保護（阻擋追蹤）", "封鎖 Discord 遙測數據回傳與使用行為統計" },
+                    { "notification-volume", "降低通知音量", "調低通知、來電與其他系統提示音效音量" },
+                    { "permissions-viewer", "權限檢視器", "檢視成員在伺服器與頻道中的身分組及完整權限" },
+                    { "pin-dms", "置頂私訊分類", "將私訊與群組釘選至可折疊的彩色分類中" },
+                    { "platform-indicators", "上線裝置顯示", "顯示對方目前使用桌面版、手機、網頁或主機上線" },
+                    { "preview-message", "訊息預覽按鈕", "在送出前預覽訊息套用插件後的最終顯示樣子" },
+                    { "questify", "任務通知與過濾", "提醒新任務與完成狀態，並隱藏不想看到的任務" },
+                    { "quick-delete", "快速刪除訊息", "刪除訊息時略過確認彈窗直接刪除" },
+                    { "quick-mention", "快速提及", "在訊息右鍵選單新增「快速提及」選項" },
+                    { "read-all", "全部標為已讀", "在伺服器列首頁下方新增全部標為已讀按鈕" },
+                    { "relationship-notifier", "好友與群組異動通知", "被解除好友、取消邀請或移出伺服器／群組時通知你" },
+                    { "reverse-image-search", "以圖搜圖", "從訊息右鍵選單快速對圖片進行網路反向搜尋" },
+                    { "reviewdb", "ReviewDB 評價", "在使用者個人資料頁面新增 ReviewDB 評價分頁" },
+                    { "role-color-everywhere", "身分組名稱上色", "讓聊天訊息與介面文字套用發言者的身分組顏色" },
+                    { "scroll-speed-fix", "修正滾輪速度", "修正畫面縮放時滑鼠滾輪捲動過慢的問題（僅 Linux）" },
+                    { "send-and-forget", "轉發後留在原頻道", "轉發訊息到其他頻道或私訊後不自動跳轉離開" },
+                    { "send-timestamps", "快捷時間戳記", "將反引號內的時間（如 13:37）自動轉為 Discord 時間戳記" },
+                    { "server-details", "伺服器詳細資訊", "右鍵檢視伺服器資訊、好友與封鎖名單，並可懸停預覽" },
+                    { "server-list-indicators", "首頁線上人數統計", "在伺服器列首頁下方顯示線上好友數與伺服器數量" },
+                    { "session-notifier", "新裝置登入提醒", "帳號在其他新裝置登入時立即發出提醒" },
+                    { "shader-background", "背景圖渲染引擎", "在 Discord 視窗底層渲染自訂背景圖與著色器效果" },
+                    { "shortcut-screenshare", "快捷鍵控制螢幕分享", "透過全域快捷鍵啟動、停止或切換螢幕／視窗分享" },
+                    { "show-all-message-buttons", "常駐顯示訊息按鈕", "不需按住 Shift 也固定顯示所有訊息操作按鈕" },
+                    { "show-me-your-name", "同時顯示帳號名稱", "在使用者暱稱與顯示名稱旁同時顯示原始帳號名" },
+                    { "show-timeout-duration", "顯示禁言剩餘時間", "在遭禁言成員名稱旁顯示剩餘禁言時間" },
+                    { "silent-message-toggle", "靜音訊息開關", "可設定預設或加前綴發送不打擾對方的靜音訊息" },
+                    { "silent-typing", "隱藏正在輸入狀態", "打字時不向伺服器送出「正在輸入…」提示" },
+                    { "spoiler-mode", "自動防雷模式", "新增開關，開啟後送出的文字與媒體自動加上防雷遮罩" },
+                    { "spotify-tweaks", "Spotify 播放增強", "語音通話不斷音、閒置保留狀態，免 Premium 也可一起聽" },
+                    { "stream-codec-selector", "串流編碼選擇器", "自訂螢幕分享與直播偏好的影片／音訊編碼格式" },
+                    { "taptap", "雙擊回覆與編輯", "雙擊他人訊息快速回覆，雙擊自己訊息快速編輯" },
+                    { "text-replace", "自動文字替換", "送出訊息前依自訂尋找與取代規則自動轉換文字" },
+                    { "translate", "訊息即時翻譯", "從訊息右鍵選單或指定頻道自動翻譯訊息（Google / Kagi）" },
+                    { "typing-indicator", "頻道輸入中圖示", "有人在頻道打字時，於左側頻道列尾端顯示輸入圖示" },
+                    { "unsuppress-embeds", "切換嵌入預覽", "從訊息右鍵選單隱藏或重新顯示連結嵌入預覽" },
+                    { "valid-user", "修復未知用戶提及", "修復尚未載入的使用者提及顯示成 @unknown-user 的問題" },
+                    { "view-icons", "頭像與圖示檢視", "在媒體檢視器中檢視、複製與儲存頭像及伺服器圖示" },
+                    { "view-raw", "檢視原始訊息", "以純文字與 JSON 檢視器查看訊息原始內容" },
+                    { "voice-indicator", "語音狀態標示", "在已加入語音頻道的使用者名稱旁顯示喇叭圖示" },
+                    { "ember-theme", "Ember 外觀與調色盤", "調色盤、背景暗度與頻道／介面框透明度調整（/bg）" },
+                    { "ember-emoji", "跨群表情與連結", "無 Nitro 跨群傳送動態／自訂表情與貼圖連結" },
+                    { "ember-helper", "Ember 實用工具", "伺服器資訊（/serverinfo）、訊息複製純文字與快捷指令（/ember）" }
+                };
+
+                int count = pluginZh.GetLength(0);
+                while ((pool.Count & 3) != 0) pool.Add(0);
+                int tablePoolStart = pool.Count;
+                uint tableRva = emberVa + (uint)tablePoolStart;
+
+                // Reserve header (4B count) + count * 24B entries
+                int tableHeaderBytes = 4 + count * 24;
+                for (int i = 0; i < tableHeaderBytes; i++) pool.Add(0);
+                byte[] cntBytes = BitConverter.GetBytes((uint)count);
+                for (int i = 0; i < 4; i++) pool[tablePoolStart + i] = cntBytes[i];
+
+                for (int i = 0; i < count; i++)
+                {
+                    var kEntry = addStr(pluginZh[i, 0]);
+                    var tEntry = addStr(pluginZh[i, 1]);
+                    var dEntry = addStr(pluginZh[i, 2]);
+                    int eOff = tablePoolStart + 4 + i * 24;
+                    uint[] fields = new uint[]
+                    {
+                        kEntry.Key - tableRva, (uint)kEntry.Value,
+                        tEntry.Key - tableRva, (uint)tEntry.Value,
+                        dEntry.Key - tableRva, (uint)dEntry.Value
+                    };
+                    for (int f = 0; f < 6; f++)
+                    {
+                        byte[] fb = BitConverter.GetBytes(fields[f]);
+                        for (int b = 0; b < 4; b++) pool[eOff + f * 4 + b] = fb[b];
+                    }
+                }
+
+                // Compute `.emberx` VA right after `.ember`
+                uint emberxVa = AlignUpU32(emberVa + (uint)pool.Count, secAlign);
+
+                // Assemble PIC x86-64 trampoline for card_text(sret=rcx, b=rdx, name=r8/r9, desc=[rsp+0x28]/[rsp+0x30])
+                var code = new List<byte>(128);
+                code.Add(0x53); // push rbx
+                code.Add(0x56); // push rsi
+                code.Add(0x57); // push rdi
+                // lea r10, [rip + tableRva]
+                int leaDispPos = code.Count + 3;
+                code.AddRange(new byte[] { 0x4C, 0x8D, 0x15, 0, 0, 0, 0 });
+                int tableDisp = (int)((long)tableRva - (long)(emberxVa + (uint)code.Count));
+                byte[] tdB = BitConverter.GetBytes(tableDisp);
+                for (int i = 0; i < 4; i++) code[leaDispPos + i] = tdB[i];
+
+                code.AddRange(new byte[] { 0x41, 0x8B, 0x02 });       // mov eax, [r10]
+                code.AddRange(new byte[] { 0x85, 0xC0 });             // test eax, eax
+                int jzDonePatch = code.Count + 1;
+                code.AddRange(new byte[] { 0x74, 0x00 });             // jz .done
+                code.AddRange(new byte[] { 0x4D, 0x8D, 0x5A, 0x04 }); // lea r11, [r10 + 4]
+
+                int lblLoop = code.Count;
+                code.AddRange(new byte[] { 0x41, 0x8B, 0x73, 0x04 }); // mov esi, [r11 + 4] (keyLen)
+                code.AddRange(new byte[] { 0x4C, 0x39, 0xCE });       // cmp rsi, r9
+                int jneNext1Patch = code.Count + 1;
+                code.AddRange(new byte[] { 0x75, 0x00 });             // jne .next
+                code.AddRange(new byte[] { 0x41, 0x8B, 0x3B });       // mov edi, [r11] (keyOff)
+                code.AddRange(new byte[] { 0x4C, 0x01, 0xD7 });       // add rdi, r10
+                code.AddRange(new byte[] { 0x48, 0x85, 0xF6 });       // test rsi, rsi
+                int jzFoundPatch = code.Count + 1;
+                code.AddRange(new byte[] { 0x74, 0x00 });             // jz .found
+
+                int lblCmp = code.Count;
+                code.AddRange(new byte[] { 0x48, 0xFF, 0xCE });       // dec rsi
+                code.AddRange(new byte[] { 0x41, 0x8A, 0x1C, 0x30 }); // mov bl, [r8 + rsi]
+                code.AddRange(new byte[] { 0x3A, 0x1C, 0x37 });       // cmp bl, [rdi + rsi]
+                int jneNext2Patch = code.Count + 1;
+                code.AddRange(new byte[] { 0x75, 0x00 });             // jne .next
+                code.AddRange(new byte[] { 0x48, 0x85, 0xF6 });       // test rsi, rsi
+                int jnzCmpRel = lblCmp - (code.Count + 2);
+                code.AddRange(new byte[] { 0x75, (byte)(sbyte)jnzCmpRel }); // jnz .cmp
+
+                int lblFound = code.Count;
+                code[jzFoundPatch] = (byte)(sbyte)(lblFound - (jzFoundPatch + 1));
+                code.AddRange(new byte[] { 0x45, 0x8B, 0x43, 0x08 });       // mov r8d, [r11 + 8]  (titleOff)
+                code.AddRange(new byte[] { 0x4D, 0x01, 0xD0 });             // add r8, r10         (titlePtr)
+                code.AddRange(new byte[] { 0x45, 0x8B, 0x4B, 0x0C });       // mov r9d, [r11 + 12] (titleLen)
+                code.AddRange(new byte[] { 0x41, 0x8B, 0x43, 0x10 });       // mov eax, [r11 + 16] (descOff)
+                code.AddRange(new byte[] { 0x4C, 0x01, 0xD0 });             // add rax, r10        (descPtr)
+                code.AddRange(new byte[] { 0x45, 0x8B, 0x5B, 0x14 });       // mov r11d, [r11 + 20](descLen)
+                code.AddRange(new byte[] { 0x5F, 0x5E, 0x5B });             // pop rdi; pop rsi; pop rbx
+                code.AddRange(new byte[] { 0x48, 0x89, 0x44, 0x24, 0x28 }); // mov [rsp + 0x28], rax
+                code.AddRange(new byte[] { 0x4C, 0x89, 0x5C, 0x24, 0x30 }); // mov [rsp + 0x30], r11
+                int jmp1Pos = code.Count + 1;
+                code.AddRange(new byte[] { 0xE9, 0, 0, 0, 0 });             // jmp card_text
+                int jmp1Rel = (int)((long)cardTextTarget - (long)(emberxVa + (uint)code.Count));
+                byte[] j1B = BitConverter.GetBytes(jmp1Rel);
+                for (int i = 0; i < 4; i++) code[jmp1Pos + i] = j1B[i];
+
+                int lblNext = code.Count;
+                code[jneNext1Patch] = (byte)(sbyte)(lblNext - (jneNext1Patch + 1));
+                code[jneNext2Patch] = (byte)(sbyte)(lblNext - (jneNext2Patch + 1));
+                code.AddRange(new byte[] { 0x49, 0x83, 0xC3, 0x18 });       // add r11, 24
+                code.AddRange(new byte[] { 0xFF, 0xC8 });                   // dec eax
+                int jnzLoopRel = lblLoop - (code.Count + 2);
+                code.AddRange(new byte[] { 0x75, (byte)(sbyte)jnzLoopRel }); // jnz .loop
+
+                int lblDone = code.Count;
+                code[jzDonePatch] = (byte)(sbyte)(lblDone - (jzDonePatch + 1));
+                code.AddRange(new byte[] { 0x5F, 0x5E, 0x5B });             // pop rdi; pop rsi; pop rbx
+                int jmp2Pos = code.Count + 1;
+                code.AddRange(new byte[] { 0xE9, 0, 0, 0, 0 });             // jmp card_text
+                int jmp2Rel = (int)((long)cardTextTarget - (long)(emberxVa + (uint)code.Count));
+                byte[] j2B = BitConverter.GetBytes(jmp2Rel);
+                for (int i = 0; i < 4; i++) code[jmp2Pos + i] = j2B[i];
+
+                trampCode = code.ToArray();
+
+                // Redirect catalog::item_card and plugins::card calls to `emberxVa`
+                int catCallOff = (int)(textPtr + (catalogCardCallRva - textVa));
+                int plgCallOff = (int)(textPtr + (pluginsCardCallRva - textVa));
+                int catRel = (int)((long)emberxVa - (long)(catalogCardCallRva + 5));
+                int plgRel = (int)((long)emberxVa - (long)(pluginsCardCallRva + 5));
+                Array.Copy(BitConverter.GetBytes(catRel), 0, work, catCallOff + 1, 4);
+                Array.Copy(BitConverter.GetBytes(plgRel), 0, work, plgCallOff + 1, 4);
+                sites += count;
+            }
+
+            if (sites == 0 || pool.Count == 0) return origBytes;
+
+            // Append `.ember` (RO data) and optional `.emberx` (RX trampoline) sections
+            uint emberRawPtr = AlignUpU32((uint)work.Length, fileAlign);
+            uint emberRawSize = AlignUpU32((uint)pool.Count, fileAlign);
+            uint emberxVaFinal = AlignUpU32(emberVa + (uint)pool.Count, secAlign);
+            uint emberxRawPtr = emberRawPtr + emberRawSize;
+            uint emberxRawSize = trampCode != null ? AlignUpU32((uint)trampCode.Length, fileAlign) : 0u;
+            uint totalFileLen = emberxRawPtr + emberxRawSize;
+
+            byte[] outBuf = new byte[totalFileLen];
+            Array.Copy(work, 0, outBuf, 0, work.Length);
+            pool.CopyTo(outBuf, (int)emberRawPtr);
+
+            // Section header: `.ember`
+            int newSecOff = secOff + nsec * 40;
+            Array.Copy(Encoding.ASCII.GetBytes(".ember\0\0"), 0, outBuf, newSecOff, 8);
+            Array.Copy(BitConverter.GetBytes((uint)pool.Count), 0, outBuf, newSecOff + 8, 4);
+            Array.Copy(BitConverter.GetBytes(emberVa), 0, outBuf, newSecOff + 12, 4);
+            Array.Copy(BitConverter.GetBytes(emberRawSize), 0, outBuf, newSecOff + 16, 4);
+            Array.Copy(BitConverter.GetBytes(emberRawPtr), 0, outBuf, newSecOff + 20, 4);
+            Array.Copy(BitConverter.GetBytes(0x40000040u), 0, outBuf, newSecOff + 36, 4); // CNT_INITIALIZED_DATA | MEM_READ
+
+            ushort addedSecs = 1;
+            uint finalEndVa = emberVa + (uint)pool.Count;
+
+            if (trampCode != null)
+            {
+                Array.Copy(trampCode, 0, outBuf, (int)emberxRawPtr, trampCode.Length);
+                int sec2Off = newSecOff + 40;
+                Array.Copy(Encoding.ASCII.GetBytes(".emberx\0"), 0, outBuf, sec2Off, 8);
+                Array.Copy(BitConverter.GetBytes((uint)trampCode.Length), 0, outBuf, sec2Off + 8, 4);
+                Array.Copy(BitConverter.GetBytes(emberxVaFinal), 0, outBuf, sec2Off + 12, 4);
+                Array.Copy(BitConverter.GetBytes(emberxRawSize), 0, outBuf, sec2Off + 16, 4);
+                Array.Copy(BitConverter.GetBytes(emberxRawPtr), 0, outBuf, sec2Off + 20, 4);
+                Array.Copy(BitConverter.GetBytes(0x60000020u), 0, outBuf, sec2Off + 36, 4); // CNT_CODE | MEM_EXECUTE | MEM_READ
+                addedSecs = 2;
+                finalEndVa = emberxVaFinal + (uint)trampCode.Length;
+            }
+
+            // Update COFF NumberOfSections, OptionalHeader SizeOfImage, and clear CheckSum
+            Array.Copy(BitConverter.GetBytes((ushort)(nsec + addedSecs)), 0, outBuf, pe + 6, 2);
+            uint newSizeOfImage = AlignUpU32(finalEndVa, secAlign);
+            Array.Copy(BitConverter.GetBytes(newSizeOfImage), 0, outBuf, optOff + 56, 4);
+            outBuf[optOff + 64] = 0; outBuf[optOff + 65] = 0; outBuf[optOff + 66] = 0; outBuf[optOff + 67] = 0;
+
+            patchedSites = sites;
+            return outBuf;
+        }
+
+        private sealed class RegistryEntry
+        {
+            public string Version;
+            public string Url;
+            public string Sha256;
+        }
+
+        private static Dictionary<string, RegistryEntry> FetchRegistry(string loaderVersion)
+        {
+            var result = new Dictionary<string, RegistryEntry>(StringComparer.OrdinalIgnoreCase);
+            string[] origins = new[] { RegistryPrimary, RegistryFallback };
+            foreach (string origin in origins)
+            {
+                try
+                {
+                    string raw = DownloadText(origin + "/index.json", 15000);
+                    var doc = ParseJsonDict(raw);
+                    if (doc == null || !doc.ContainsKey("plugins")) continue;
+                    string globalMin = doc.ContainsKey("min-sunbird") ? Convert.ToString(doc["min-sunbird"]) : "";
+                    if (!string.IsNullOrEmpty(globalMin) && string.CompareOrdinal(loaderVersion, globalMin) < 0)
+                    {
+                        continue;
+                    }
+                    var list = doc["plugins"] as System.Collections.ArrayList;
+                    if (list == null) continue;
+                    foreach (object itemObj in list)
+                    {
+                        var item = itemObj as Dictionary<string, object>;
+                        if (item == null) continue;
+                        string name = item.ContainsKey("name") ? Convert.ToString(item["name"]) : null;
+                        string ver = item.ContainsKey("version") ? Convert.ToString(item["version"]) : null;
+                        string sha = item.ContainsKey("sha256") ? Convert.ToString(item["sha256"]) : null;
+                        string minSb = item.ContainsKey("min-sunbird") ? Convert.ToString(item["min-sunbird"]) : null;
+                        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(ver) || string.IsNullOrEmpty(sha)) continue;
+                        if (!string.IsNullOrEmpty(minSb) && string.CompareOrdinal(loaderVersion, minSb) < 0) continue;
+
+                        if (!result.ContainsKey(name) || CompareSemver(ver, result[name].Version) > 0)
+                        {
+                            result[name] = new RegistryEntry
+                            {
+                                Version = ver,
+                                Url = string.Format("{0}/{1}/{2}/plugin.wasm", origin, name, ver),
+                                Sha256 = sha.ToLowerInvariant()
+                            };
+                        }
+                    }
+                    if (result.Count > 0) return result;
+                }
+                catch { }
+            }
+            return result;
+        }
+
+        public static bool HasLegacyPhxCordCert()
+        {
+            try
+            {
+                using (var store = new X509Store(StoreName.Root, StoreLocation.CurrentUser))
+                {
+                    store.Open(OpenFlags.ReadOnly);
+                    foreach (var cert in store.Certificates)
+                    {
+                        if (cert.Subject != null &&
+                            cert.Subject.IndexOf("PhxCord Local Root CA", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static int RemoveLegacyPhxCordCerts()
+        {
+            int removed = 0;
+            try
+            {
+                using (var store = new X509Store(StoreName.Root, StoreLocation.CurrentUser))
+                {
+                    store.Open(OpenFlags.ReadWrite);
+                    var toRemove = new List<X509Certificate2>();
+                    foreach (var cert in store.Certificates)
+                    {
+                        if (cert.Subject != null &&
+                            cert.Subject.IndexOf("PhxCord Local Root CA", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            toRemove.Add(cert);
+                        }
+                    }
+                    foreach (var cert in toRemove)
+                    {
+                        store.Remove(cert);
+                        removed++;
+                    }
+                }
+            }
+            catch { }
+            return removed;
+        }
+
+        private static void CleanupLegacyShortcutsAndLauncher()
+        {
+            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+            string[] shortcutNames = new[]
+            {
+                "Discord（插件版）.lnk",
+                "Discord (Modded).lnk",
+                "Sunbird.lnk",
+                "Sunbird (access gate only).lnk"
+            };
+            foreach (string folder in new[] { desktop, programs })
+            {
+                foreach (string name in shortcutNames)
+                {
+                    string p = Path.Combine(folder, name);
+                    try { if (File.Exists(p)) File.Delete(p); } catch { }
+                }
+            }
+            try
+            {
+                using (var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                {
+                    if (runKey != null) runKey.DeleteValue("Sunbird", false);
+                }
+            }
+            catch { }
+            try
+            {
+                if (Directory.Exists(SunbirdBinDir))
+                {
+                    Directory.Delete(SunbirdBinDir, true);
+                }
+            }
+            catch { }
+        }
+
+        private static int CompareDottedVersion(string a, string b)
+        {
+            if (string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b)) return 0;
+            string[] pa = a.Trim().Split('.');
+            string[] pb = b.Trim().Split('.');
+            int n = Math.Max(pa.Length, pb.Length);
+            for (int i = 0; i < n; i++)
+            {
+                long va = 0, vb = 0;
+                if (i < pa.Length) long.TryParse(pa[i], out va);
+                if (i < pb.Length) long.TryParse(pb[i], out vb);
+                if (va != vb) return va < vb ? -1 : 1;
+            }
+            return 0;
+        }
+
+        private static string TryReadPinnedWin64Version(string channelBase)
+        {
+            try
+            {
+                var doc = ParseJsonDict(DownloadText(channelBase + "/discord.json", 12000));
+                if (doc != null && doc.ContainsKey("distros"))
+                {
+                    var distros = doc["distros"] as Dictionary<string, object>;
+                    if (distros != null && distros.ContainsKey("windows-x86_64"))
+                    {
+                        var win = distros["windows-x86_64"] as Dictionary<string, object>;
+                        if (win != null && win.ContainsKey("version"))
+                        {
+                            return Convert.ToString(win["version"]);
+                        }
+                    }
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        public static void Install(
+            DiscordInstall install,
+            ThemeImportChoice themeChoice,
+            bool installPlugins,
+            bool repair,
+            UiLang lang,
+            Action<int, string> report)
+        {
+            bool zh = (lang == UiLang.ZhTW);
+            report(5, zh ? "正在連線確認適用版本…" : "Checking matching engine version...");
+
+            // 1. Auto-select stable vs prerelease based on the user's installed Discord Phoenix build!
+            string channelName = "stable";
+            string channelBase = AssetsBase;
+            string stablePin = TryReadPinnedWin64Version(AssetsBase);
+            if (!string.IsNullOrEmpty(stablePin) &&
+                !string.IsNullOrEmpty(install.Version) &&
+                CompareDottedVersion(install.Version, stablePin) > 0)
+            {
+                string prePin = TryReadPinnedWin64Version(AssetsBase + "/prerelease");
+                if (!string.IsNullOrEmpty(prePin) && CompareDottedVersion(prePin, stablePin) > 0)
+                {
+                    channelName = "prerelease";
+                    channelBase = AssetsBase + "/prerelease";
+                }
+            }
+
+            // Fetch version.json for the selected channel
+            string versionJsonRaw = null;
+            bool fromReleasesFallback = false;
+            try
+            {
+                versionJsonRaw = DownloadText(channelBase + "/version.json", 15000);
+            }
+            catch
+            {
+                versionJsonRaw = DownloadText(ReleasesBase + "/version.json", 20000);
+                fromReleasesFallback = true;
+                channelName = "stable";
+                channelBase = AssetsBase;
+            }
+            var manifest = ParseJsonDict(versionJsonRaw);
+            string loaderVersion = Convert.ToString(manifest["loader"]);
+            var loaderCrcs = manifest["loader_crcs"] as Dictionary<string, object>;
+            var wasmCrcs = manifest["wasm_plugins"] as Dictionary<string, object>;
+            uint? expectedLoaderCrc = ReadUint(loaderCrcs, "phoenix-windows-x86_64.dll");
+
+            // 2. Place phoenix.dll directly beside Discord.exe (no sunbird.exe launcher needed!)
+            string dllDest = Path.Combine(install.AppDir, "phoenix.dll");
+            string dllOrig = Path.Combine(install.AppDir, "phoenix.dll.orig");
+            string stampPath = Path.Combine(install.AppDir, "phxcord-version.txt");
+            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh2" : "en1");
+            bool needDll = repair || !File.Exists(dllDest) ||
+                !File.Exists(stampPath) ||
+                !string.Equals(File.ReadAllText(stampPath).Trim(), desiredStamp, StringComparison.Ordinal);
+
+            if (needDll)
+            {
+                byte[] dllBytes = null;
+                // Reuse existing verified pristine phoenix.dll already on disk if version/CRC matches (avoids re-downloading 38 MB!)
+                string[] reusePaths = new[] { dllOrig, dllDest, Path.Combine(SunbirdBinDir, "phoenix.dll") };
+                if (!repair && expectedLoaderCrc.HasValue)
+                {
+                    foreach (string candPath in reusePaths)
+                    {
+                        if (!File.Exists(candPath)) continue;
+                        try
+                        {
+                            byte[] candidate = File.ReadAllBytes(candPath);
+                            if (candidate.Length > 2 && candidate[0] == (byte)'M' && candidate[1] == (byte)'Z' &&
+                                ContainsAscii(candidate, "phoenix-version:") &&
+                                Crc32.Compute(candidate) == expectedLoaderCrc.Value)
+                            {
+                                dllBytes = candidate;
+                                break;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+
+                if (dllBytes == null)
+                {
+                    report(22, zh ? "正在下載核心外掛引擎（約 38 MB，請稍候）…" : "Downloading core engine (~38 MB)...");
+                    try
+                    {
+                        string dllUrl = fromReleasesFallback
+                            ? ReleasesBase + "/phoenix-windows-x86_64.dll"
+                            : channelBase + "/plugins/phoenix-windows-x86_64.dll";
+                        dllBytes = DownloadBytes(dllUrl, 120000);
+                    }
+                    catch
+                    {
+                        dllBytes = DownloadBytes(ReleasesBase + "/phoenix-windows-x86_64.dll", 120000);
+                    }
+                    if (dllBytes.Length < 2 || dllBytes[0] != (byte)'M' || dllBytes[1] != (byte)'Z' ||
+                        !ContainsAscii(dllBytes, "phoenix-version:"))
+                    {
+                        throw new InvalidDataException("Downloaded engine file is invalid.");
+                    }
+                    if (expectedLoaderCrc.HasValue && Crc32.Compute(dllBytes) != expectedLoaderCrc.Value)
+                    {
+                        throw new InvalidDataException("Core engine integrity check failed.");
+                    }
+                }
+
+                // Keep pristine unpatched copy so switching CN <-> EN never needs a re-download
+                try { ReplaceFileSafe(dllOrig, dllBytes); } catch { }
+
+                // Prevent false-alarm "Sunbird - Patch Error (access_gate)" popup on Discord 2.0.101989+
+                NormalizeAccessGateHealthSeverity(dllBytes);
+
+                // Localize Discord's Settings UI inside phoenix.dll to Traditional Chinese when CN is selected
+                if (zh)
+                {
+                    int zhSites;
+                    dllBytes = LocalizePhoenixDllZh(dllBytes, out zhSites);
+                }
+
+                // Clear stale locator cache / unclean-starts marker only when upstream core version actually changed
+                string prevStamp = File.Exists(stampPath) ? File.ReadAllText(stampPath).Trim() : "";
+                if (!prevStamp.StartsWith(loaderVersion + "|", StringComparison.Ordinal))
+                {
+                    try { File.Delete(Path.Combine(install.SunbirdHome, "locators.json")); } catch { }
+                    try { File.Delete(Path.Combine(install.SunbirdHome, "unclean-starts")); } catch { }
+                }
+                ReplaceFileSafe(dllDest, dllBytes);
+                WriteUtf8NoBom(stampPath, desiredStamp);
+            }
+
+            // 3. Patch Discord.exe directly (Vencord-style, bit-for-bit reversible via .phxcord.bak)
+            report(38, zh ? "正在將插件引擎寫入 Discord 主程式…" : "Patching Discord executable directly...");
+            if (repair && PePatcher.IsPatched(install.ExePath) && File.Exists(PePatcher.GetBackupPath(install.ExePath)))
+            {
+                PePatcher.Unpatch(install.ExePath);
+            }
+            PePatcher.Patch(install.ExePath);
+
+            // 4. Prepare Sunbird home directory
+            string home = install.SunbirdHome;
+            string pluginsDir = Path.Combine(home, "plugins");
+            string themesDir = Path.Combine(home, "themes");
+            Directory.CreateDirectory(pluginsDir);
+            Directory.CreateDirectory(themesDir);
+
+            string confPath = Path.Combine(home, "launcher.conf");
+            WriteUtf8NoBom(confPath,
+                "onboarded=true\n" +
+                "auto_start=false\n" +
+                "start_minimized=false\n" +
+                "auto_update=false\n" +
+                "patch_build_expiry=true\n" +
+                "developer_mode=false\n" +
+                "channel=" + channelName + "\n");
+
+            // 5. Install official verified WASM plugins
+            var preset = LoadPreset();
+            var toInstallWasm = new List<PresetPlugin>();
+            if (installPlugins)
+            {
+                toInstallWasm.AddRange(preset.wasmPlugins);
+            }
+            else if (themeChoice != null && themeChoice.Kind != ThemeImportKind.None)
+            {
+                foreach (var p in preset.wasmPlugins)
+                {
+                    if (p.name == "desktop-themes" || p.name == "shader-background")
+                    {
+                        toInstallWasm.Add(p);
+                    }
+                }
+            }
+
+            if (toInstallWasm.Count > 0)
+            {
+                report(45, zh ? "正在取得官方插件清單…" : "Fetching official plugin catalog...");
+                var registry = FetchRegistry(loaderVersion);
+
+                for (int i = 0; i < toInstallWasm.Count; i++)
+                {
+                    var p = toInstallWasm[i];
+                    int pct = 48 + (int)((i + 1) * 32.0 / toInstallWasm.Count);
+                    string label = zh ? p.zh : p.en;
+                    report(pct, zh
+                        ? string.Format("正在安裝插件 ({0}/{1})：{2}", i + 1, toInstallWasm.Count, label)
+                        : string.Format("Installing plugin ({0}/{1}): {2}", i + 1, toInstallWasm.Count, label));
+
+                    string destWasm = Path.Combine(pluginsDir, p.name + ".wasm");
+                    if (string.Equals(p.source, "registry", StringComparison.OrdinalIgnoreCase))
+                    {
+                        RegistryEntry entry;
+                        if (!registry.TryGetValue(p.name, out entry)) continue;
+                        if (!repair && File.Exists(destWasm) &&
+                            string.Equals(Sha256Hex(File.ReadAllBytes(destWasm)), entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        byte[] bytes = DownloadBytes(entry.Url, 45000);
+                        if (!string.Equals(Sha256Hex(bytes), entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidDataException("Plugin hash mismatch: " + p.name);
+                        }
+                        ReplaceFileSafe(destWasm, bytes);
+                    }
+                    else
+                    {
+                        uint? expectedCrc = ReadUint(wasmCrcs, p.name);
+                        if (!repair && File.Exists(destWasm) && expectedCrc.HasValue &&
+                            Crc32.Compute(File.ReadAllBytes(destWasm)) == expectedCrc.Value)
+                        {
+                            continue;
+                        }
+                        byte[] bytes = DownloadBytes(channelBase + "/plugins/" + p.name + ".wasm", 45000);
+                        if (expectedCrc.HasValue && Crc32.Compute(bytes) != expectedCrc.Value)
+                        {
+                            throw new InvalidDataException("Plugin integrity check failed: " + p.name);
+                        }
+                        ReplaceFileSafe(destWasm, bytes);
+                    }
+                }
+            }
+
+            // Install Ember JS plugins (localized to user's chosen language) & clean old filenames
+            foreach (string legacyJs in new[] { "easy-background.js", "zh-emoji-links.js", "zh-guide-helper.js" })
+            {
+                string legacyPath = Path.Combine(pluginsDir, legacyJs);
+                try { if (File.Exists(legacyPath)) File.Delete(legacyPath); } catch { }
+            }
+            if (preset.jsPlugins != null)
+            {
+                report(84, zh ? "正在安裝 Ember 內建插件…" : "Installing Ember plugins...");
+                foreach (var js in preset.jsPlugins)
+                {
+                    if (!installPlugins && !string.Equals(js.file, "ember-theme.js", StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+                    string rawCode = LoadEmbeddedOrFile(js.file, Path.Combine("payload", "plugins", js.file));
+                    string localized = LocalizeJsPlugin(rawCode, lang);
+                    WriteUtf8NoBom(Path.Combine(pluginsDir, js.file), localized);
+                }
+            }
+            WriteUtf8NoBom(Path.Combine(home, "ember-lang.txt"), zh ? "zh\n" : "en\n");
+            try { File.Delete(Path.Combine(home, "phxcord-lang.txt")); } catch { }
+
+            string pluginsJsonPath = Path.Combine(home, "plugins.json");
+            if (!File.Exists(pluginsJsonPath))
+            {
+                WriteUtf8NoBom(pluginsJsonPath,
+                    "{\n  \"disabled\": [],\n  \"enabled\": [],\n  \"settings\": {},\n  \"staff\": false,\n  \"remote_shell\": false\n}\n");
+            }
+
+            // 6. Import user's custom image or theme (ONLY if they picked one; existing themes are preserved untouched!)
+            if (themeChoice != null && themeChoice.Kind != ThemeImportKind.None)
+            {
+                report(90, zh ? "正在匯入你選擇的背景圖 / 主題…" : "Importing your selected wallpaper / theme...");
+                ImportCustomTheme(home, themeChoice, lang);
+            }
+
+            // 7. Fix stale Squirrel Update.exe Run entry (which launches old Electron instead of Phoenix on reboot!)
+            report(94, zh ? "正在確認開機自動啟動指向新版 Discord…" : "Verifying Windows auto-start points to Discord Phoenix...");
+            FixLegacyElectronAutoStart(install);
+
+            // 8. Clean up obsolete separate shortcuts & old sunbird.exe folder (normal Discord icon now loads directly!)
+            report(97, zh ? "正在清理舊版殘留捷徑…" : "Cleaning up obsolete launcher remnants...");
+            CleanupLegacyShortcutsAndLauncher();
+
+            report(100, zh ? "安裝完成！現在直接開原本的 Discord（重開機也會自動生效）。" : "Done! Launch your normal Discord icon (persists across reboots).");
+        }
+
+        private static void FixLegacyElectronAutoStart(DiscordInstall install)
+        {
+            if (install == null || string.IsNullOrEmpty(install.SavedPath)) return;
+            string updateExe = Path.Combine(install.SavedPath, "Update.exe");
+            string channelLauncher = Path.Combine(install.SavedPath, "Discord.exe");
+            if (!File.Exists(updateExe) || !File.Exists(channelLauncher)) return;
+
+            try
+            {
+                using (var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                {
+                    if (runKey == null) return;
+                    foreach (string name in runKey.GetValueNames())
+                    {
+                        string val = runKey.GetValue(name) as string;
+                        if (string.IsNullOrEmpty(val)) continue;
+                        if (val.IndexOf(updateExe, StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            string bakPath = Path.Combine(install.SunbirdHome, "run-backup.txt");
+                            if (!File.Exists(bakPath))
+                            {
+                                WriteUtf8NoBom(bakPath, name + "\t" + val + "\n");
+                            }
+                            bool minimized = val.IndexOf("--start-minimized", StringComparison.OrdinalIgnoreCase) >= 0;
+                            string fixedCmd = minimized
+                                ? string.Format("\"{0}\" --start-minimized", channelLauncher)
+                                : string.Format("\"{0}\"", channelLauncher);
+                            runKey.SetValue(name, fixedCmd, RegistryValueKind.String);
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private static void RestoreLegacyElectronAutoStart(DiscordInstall install)
+        {
+            if (install == null || string.IsNullOrEmpty(install.SunbirdHome)) return;
+            string bakPath = Path.Combine(install.SunbirdHome, "run-backup.txt");
+            if (!File.Exists(bakPath)) return;
+            try
+            {
+                string line = File.ReadAllText(bakPath, Encoding.UTF8).Trim();
+                int tab = line.IndexOf('\t');
+                if (tab > 0 && tab + 1 < line.Length)
+                {
+                    string name = line.Substring(0, tab);
+                    string origVal = line.Substring(tab + 1);
+                    using (var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
+                    {
+                        if (runKey != null) runKey.SetValue(name, origVal, RegistryValueKind.String);
+                    }
+                }
+            }
+            catch { }
+        }
+
+        public static void Uninstall(DiscordInstall install, UiLang lang, Action<int, string> report)
+        {
+            bool zh = (lang == UiLang.ZhTW);
+            report(20, zh ? "正在還原原始 Discord 主程式…" : "Restoring original Discord executable...");
+
+            if (install != null)
+            {
+                RestoreLegacyElectronAutoStart(install);
+                if (File.Exists(PePatcher.GetBackupPath(install.ExePath)))
+                {
+                    PePatcher.Unpatch(install.ExePath);
+                }
+                foreach (string f in new[] { "phoenix.dll", "phoenix.dll.orig", "phoenix.dll.old", "phoenix.dll.new", "phxcord-version.txt" })
+                {
+                    string p = Path.Combine(install.AppDir, f);
+                    if (File.Exists(p))
+                    {
+                        try { File.Delete(p); }
+                        catch
+                        {
+                            throw new IOException(zh
+                                ? "部分檔案仍被開啟中的 Discord 使用，請先完全關閉 Discord 再點一次移除。"
+                                : "Some files are locked by Discord. Please close Discord completely and try again.");
+                        }
+                    }
+                }
+            }
+
+            report(55, zh ? "正在移除插件與主題設定…" : "Removing plugin and theme files...");
+            if (install != null && Directory.Exists(install.SunbirdHome))
+            {
+                try { Directory.Delete(install.SunbirdHome, true); } catch { }
+            }
+
+            report(80, zh ? "正在清理舊版捷徑與殘留項目…" : "Cleaning up legacy shortcuts and items...");
+            CleanupLegacyShortcutsAndLauncher();
+            RemoveLegacyPhxCordCerts();
+
+            report(100, zh ? "已完整還原為官方原版 Discord！登入資料完全不受影響。" : "Restored to original Discord! Your account and login were not touched.");
+        }
+
+        public static void LaunchDiscord(DiscordInstall install)
+        {
+            if (install == null) throw new InvalidOperationException("No Discord installation selected.");
+            // Launch Discord's normal launcher (or Phoenix exe directly) — patched Discord.exe loads plugins automatically!
+            string channelLauncher = Path.Combine(install.SavedPath, "Discord.exe");
+            string target = File.Exists(channelLauncher) ? channelLauncher : install.ExePath;
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = target,
+                WorkingDirectory = Path.GetDirectoryName(target),
+                UseShellExecute = true
+            });
+        }
+    }
+
+    internal static class SelfTest
+    {
+        public static int Run()
+        {
+            try
+            {
+                // 1. CRC32 & SHA256
+                if (Crc32.Compute(Encoding.ASCII.GetBytes("123456789")) != 0xCBF43926u)
+                {
+                    Console.Error.WriteLine("FAIL: CRC32");
+                    return 2;
+                }
+                if (CoreEngine.Sha256Hex(Encoding.ASCII.GetBytes("abc")) !=
+                    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+                {
+                    Console.Error.WriteLine("FAIL: SHA256");
+                    return 3;
+                }
+
+                // 2. Embedded generic template + JS plugins
+                var preset = CoreEngine.LoadPreset();
+                string tpl = CoreEngine.LoadEmbeddedOrFile("CustomBackground.template.css", Path.Combine("payload", "themes", "CustomBackground.template.css"));
+                string js0 = CoreEngine.LoadEmbeddedOrFile("ember-theme.js", Path.Combine("payload", "plugins", "ember-theme.js"));
+                string js1 = CoreEngine.LoadEmbeddedOrFile("ember-emoji.js", Path.Combine("payload", "plugins", "ember-emoji.js"));
+                string js2 = CoreEngine.LoadEmbeddedOrFile("ember-helper.js", Path.Combine("payload", "plugins", "ember-helper.js"));
+                string js0Zh = CoreEngine.LocalizeJsPlugin(js0, UiLang.ZhTW);
+                string js0En = CoreEngine.LocalizeJsPlugin(js0, UiLang.En);
+                if (!tpl.Contains("{{IMAGE_FILE}}") || !tpl.Contains("{{PANEL}}") ||
+                    !tpl.Contains("--interactive-background-selected") ||
+                    !tpl.Contains("@shader background") ||
+                    js0Zh.Contains("{{LANG}}") || js0Zh.Contains("{{DESC:") ||
+                    js0En.Contains("{{LANG}}") || js0En.Contains("{{DESC:") ||
+                    !js0Zh.Contains("const EMBER_LANG = \"zh\"") ||
+                    !js0En.Contains("const EMBER_LANG = \"en\""))
+                {
+                    Console.Error.WriteLine("FAIL: public template/plugins check or localization failed");
+                    return 4;
+                }
+
+                // 3. Test local image import + legacy Vencord CSS conversion + native @image sibling copy in temp sandbox
+                string tmpHome = Path.Combine(Path.GetTempPath(), "phxcord-import-test-" + Process.GetCurrentProcess().Id);
+                try
+                {
+                    Directory.CreateDirectory(tmpHome);
+                    string fakePng = Path.Combine(tmpHome, "sample.png");
+                    File.WriteAllBytes(fakePng, new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0 });
+                    string active = CoreEngine.ImportCustomTheme(
+                        tmpHome,
+                        new ThemeImportChoice
+                        {
+                            Kind = ThemeImportKind.ImageFile,
+                            FilePath = fakePng,
+                            AccentHex = "#f472b6",
+                            DimPercent = 36,
+                            PanelPercent = 28
+                        },
+                        UiLang.ZhTW);
+                    string outCss = File.ReadAllText(Path.Combine(tmpHome, "themes", active), Encoding.UTF8);
+                    if (active != "CustomBackground.theme.css" ||
+                        !outCss.Contains("@image custom-bg.png") ||
+                        !outCss.Contains("@param dim number 0.36") ||
+                        !outCss.Contains("@param panel number 0.28") ||
+                        !outCss.Contains("@param accent color #f472b6") ||
+                        !File.Exists(Path.Combine(tmpHome, "themes", "custom-bg.png")) ||
+                        !File.Exists(Path.Combine(tmpHome, "themes.json")))
+                    {
+                        Console.Error.WriteLine("FAIL: image import sandbox verification");
+                        return 5;
+                    }
+
+                    // Test legacy Vencord BasicBackground.theme.css parsing (with commented-out trap URL!)
+                    string sampleVencordCss =
+                        "/**\n * @name Sample_Vencord_Theme\n */\n" +
+                        ":root {\n" +
+                        "  /* --background: url('https://example.invalid/commented.jpg'); */\n" +
+                        "  --transparencyalpha: 0.5;\n" +
+                        "  --accentcolor: 214, 155, 184;\n" +
+                        "  --background: url('https://example.invalid/real-wallpaper.jpg');\n" +
+                        "}\n";
+                    string parsedUrl = CoreEngine.ExtractLegacyBackgroundUrl(sampleVencordCss);
+                    string converted = CoreEngine.ConvertLegacyThemeCss(sampleVencordCss, "BasicBackground", "sample-bg.jpg");
+                    if (parsedUrl != "https://example.invalid/real-wallpaper.jpg" ||
+                        !converted.Contains("@name Sample_Vencord_Theme") ||
+                        !converted.Contains("@image sample-bg.jpg") ||
+                        !converted.Contains("@param dim number 0.50") ||
+                        !converted.Contains("@param accent color #d69bb8"))
+                    {
+                        Console.Error.WriteLine("FAIL: legacy Vencord CSS converter verification");
+                        return 6;
+                    }
+
+                    // Test native Sunbird theme import copies sibling @image file
+                    string nativeSrc = Path.Combine(tmpHome, "native-src");
+                    Directory.CreateDirectory(nativeSrc);
+                    File.WriteAllBytes(Path.Combine(nativeSrc, "mybg.jpg"), new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0, 0 });
+                    string nativeCssPath = Path.Combine(nativeSrc, "MyNative.theme.css");
+                    File.WriteAllText(nativeCssPath, "@image mybg.jpg\n@shader background { fn main() {} }\n", Encoding.UTF8);
+                    string nativeActive = CoreEngine.ImportCustomTheme(
+                        tmpHome,
+                        new ThemeImportChoice { Kind = ThemeImportKind.ThemeCssFile, FilePath = nativeCssPath },
+                        UiLang.ZhTW);
+                    if (nativeActive != "MyNative.theme.css" ||
+                        !File.Exists(Path.Combine(tmpHome, "themes", "MyNative.theme.css")) ||
+                        !File.Exists(Path.Combine(tmpHome, "themes", "mybg.jpg")))
+                    {
+                        Console.Error.WriteLine("FAIL: native theme sibling @image copy verification");
+                        return 7;
+                    }
+                }
+                finally
+                {
+                    try { Directory.Delete(tmpHome, true); } catch { }
+                }
+
+                // 4. Test PE64 static import patch + live phoenix.dll load + bit-for-bit Unpatch in temp sandbox
+                string peTestDir = Path.Combine(Path.GetTempPath(), "phxcord-pe-selftest-" + Process.GetCurrentProcess().Id);
+                string peLiveStatus = "SKIPPED_NO_DLL";
+                try
+                {
+                    Directory.CreateDirectory(peTestDir);
+                    string sysHostname = Path.Combine(Environment.SystemDirectory, "hostname.exe");
+                    string testExe = Path.Combine(peTestDir, "hostname.exe");
+                    File.Copy(sysHostname, testExe, true);
+                    string origSha = CoreEngine.Sha256Hex(File.ReadAllBytes(testExe));
+
+                    PePatcher.Patch(testExe);
+                    if (!PePatcher.IsPatched(testExe) || !File.Exists(PePatcher.GetBackupPath(testExe)))
+                    {
+                        Console.Error.WriteLine("FAIL: PePatcher.Patch did not mark .sbimp / backup");
+                        return 8;
+                    }
+
+                    // If phoenix.dll exists on disk, verify real Windows loader executes DllMain -> QueueUserAPC!
+                    string dllCandidate = Path.Combine(CoreEngine.SunbirdBinDir, "phoenix.dll");
+                    var foundInstallsForDll = CoreEngine.DetectInstalls();
+                    if (foundInstallsForDll.Count > 0)
+                    {
+                        string origCand = Path.Combine(foundInstallsForDll[0].AppDir, "phoenix.dll.orig");
+                        string liveCand = Path.Combine(foundInstallsForDll[0].AppDir, "phoenix.dll");
+                        if (File.Exists(origCand)) dllCandidate = origCand;
+                        else if (!File.Exists(dllCandidate) && File.Exists(liveCand)) dllCandidate = liveCand;
+                    }
+                    if (File.Exists(dllCandidate))
+                    {
+                        byte[] dllCopy = File.ReadAllBytes(dllCandidate);
+                        // Verify NormalizeAccessGateHealthSeverity is idempotent (patched on first pass or already patched, false on second pass)
+                        CoreEngine.NormalizeAccessGateHealthSeverity(dllCopy);
+                        if (CoreEngine.NormalizeAccessGateHealthSeverity(dllCopy))
+                        {
+                            Console.Error.WriteLine("FAIL: NormalizeAccessGateHealthSeverity was not idempotent");
+                            return 9;
+                        }
+                        // Verify LocalizePhoenixDllZh appends .ember cleanly, is idempotent, and loads live via Windows PE loader
+                        int zhSites;
+                        byte[] dllZh = CoreEngine.LocalizePhoenixDllZh(dllCopy, out zhSites);
+                        int zhSites2;
+                        CoreEngine.LocalizePhoenixDllZh(dllZh, out zhSites2);
+                        if (zhSites2 != 0)
+                        {
+                            Console.Error.WriteLine("FAIL: LocalizePhoenixDllZh was not idempotent");
+                            return 9;
+                        }
+                        File.WriteAllBytes(Path.Combine(peTestDir, "phoenix.dll"), dllZh);
+                        string testHome = Path.Combine(peTestDir, "sbhome");
+                        Directory.CreateDirectory(testHome);
+                        var psi = new ProcessStartInfo
+                        {
+                            FileName = testExe,
+                            WorkingDirectory = peTestDir,
+                            UseShellExecute = false,
+                            RedirectStandardOutput = true,
+                            RedirectStandardError = true,
+                            CreateNoWindow = true
+                        };
+                        psi.EnvironmentVariables["PHOENIX_HOME"] = testHome;
+                        using (var proc = Process.Start(psi))
+                        {
+                            string stderr = proc.StandardError.ReadToEnd();
+                            proc.WaitForExit(15000);
+                            if (proc.ExitCode != 0 || stderr.IndexOf("[phoenix", StringComparison.OrdinalIgnoreCase) < 0)
+                            {
+                                Console.Error.WriteLine("FAIL: static import did not execute localized phoenix.dll (exit=" + proc.ExitCode + ")");
+                                return 9;
+                            }
+                            peLiveStatus = "OK_LIVE_LOAD(ZH_SITES=" + zhSites + ")";
+                        }
+                    }
+
+                    if (!PePatcher.Unpatch(testExe) || PePatcher.IsPatched(testExe))
+                    {
+                        Console.Error.WriteLine("FAIL: PePatcher.Unpatch failed");
+                        return 10;
+                    }
+                    string restoredSha = CoreEngine.Sha256Hex(File.ReadAllBytes(testExe));
+                    if (!string.Equals(origSha, restoredSha, StringComparison.Ordinal))
+                    {
+                        Console.Error.WriteLine("FAIL: Unpatch SHA256 mismatch");
+                        return 11;
+                    }
+                }
+                finally
+                {
+                    try { Directory.Delete(peTestDir, true); } catch { }
+                }
+
+                // 5. Discord detection + read-only PE target validation + verify personal theme preserved
+                var installs = CoreEngine.DetectInstalls();
+                Console.WriteLine("SELF-TEST OK");
+                Console.WriteLine("CRC32=OK SHA256=OK PUBLIC_TEMPLATE=OK IMAGE_IMPORT_TEST=OK VENCORD_CSS_CONVERT=OK NATIVE_THEME_IMPORT=OK PE_PATCH_RESTORE=OK PE_LIVE=" + peLiveStatus + " PRESET_WASM=" + preset.wasmPlugins.Count + " PRESET_JS=" + preset.jsPlugins.Count);
+                Console.WriteLine("DETECTED_INSTALLS=" + installs.Count);
+                foreach (var d in installs)
+                {
+                    Console.WriteLine("  APP=" + d.AppDir);
+                    Console.WriteLine("  PE=" + PePatcher.ValidateTarget(d.ExePath));
+                    Console.WriteLine("  HOME=" + d.SunbirdHome);
+                    Console.WriteLine("  ACTIVE_THEME=" + (CoreEngine.GetActiveThemeFile(d) ?? "(none)"));
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("FAIL: " + ex);
+                return 1;
+            }
+        }
+
+        public static int RenderPreview(string outDir)
+        {
+            try
+            {
+                Directory.CreateDirectory(outDir);
+                using (var picker = new LanguagePickerForm())
+                {
+                    picker.StartPosition = FormStartPosition.Manual;
+                    picker.Location = new Point(-3000, -3000);
+                    picker.Show();
+                    Application.DoEvents();
+                    using (var bmp = new Bitmap(picker.Width, picker.Height))
+                    {
+                        picker.DrawToBitmap(bmp, new Rectangle(0, 0, picker.Width, picker.Height));
+                        bmp.Save(Path.Combine(outDir, "preview_lang_picker.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    }
+                    picker.Close();
+                }
+                using (var form = new InstallerForm(UiLang.ZhTW))
+                {
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-3000, -3000);
+                    form.Show();
+                    Application.DoEvents();
+
+                    form.SetLanguageForPreview(UiLang.ZhTW);
+                    Application.DoEvents();
+                    using (var bmp = new Bitmap(form.Width, form.Height))
+                    {
+                        form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+                        bmp.Save(Path.Combine(outDir, "preview_zh.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    }
+
+                    form.SetLanguageForPreview(UiLang.En);
+                    Application.DoEvents();
+                    using (var bmp = new Bitmap(form.Width, form.Height))
+                    {
+                        form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+                        bmp.Save(Path.Combine(outDir, "preview_en.png"), System.Drawing.Imaging.ImageFormat.Png);
+                    }
+
+                    form.Close();
+                }
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("PREVIEW FAIL: " + ex);
+                return 1;
+            }
+        }
+    }
+
+    internal sealed class RoundedButton : Button
+    {
+        public Color NormalBack { get; set; }
+        public Color HoverBack { get; set; }
+        public Color BorderCol { get; set; }
+        public int CornerRadius { get; set; }
+        public bool DrawGlobe { get; set; }
+
+        private bool _hover;
+
+        public RoundedButton()
+        {
+            CornerRadius = 10;
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        protected override void OnMouseEnter(EventArgs e)
+        {
+            _hover = true;
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            _hover = false;
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs pevent)
+        {
+            var g = pevent.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : Color.FromArgb(20, 24, 31));
+
+            var rect = new Rectangle(1, 1, Width - 3, Height - 3);
+            Color fill = !Enabled
+                ? Color.FromArgb(42, 48, 58)
+                : (_hover ? HoverBack : NormalBack);
+
+            using (var path = CreateRoundRect(rect, CornerRadius))
+            using (var brush = new SolidBrush(fill))
+            using (var pen = new Pen(Enabled ? BorderCol : Color.FromArgb(55, 62, 74), 1.2f))
+            {
+                g.FillPath(brush, path);
+                g.DrawPath(pen, path);
+            }
+
+            Color textCol = Enabled ? ForeColor : Color.FromArgb(120, 130, 145);
+            if (DrawGlobe)
+            {
+                int gx = 12;
+                int gy = (Height - 15) / 2;
+                var gr = new Rectangle(gx, gy, 15, 15);
+                using (var gp = new Pen(textCol, 1.35f))
+                {
+                    g.DrawEllipse(gp, gr);
+                    g.DrawEllipse(gp, gx + 4, gy, 7, 15);
+                    g.DrawLine(gp, gx + 1, gy + 7, gx + 14, gy + 7);
+                    g.DrawLine(gp, gx + 2, gy + 4, gx + 13, gy + 4);
+                    g.DrawLine(gp, gx + 2, gy + 11, gx + 13, gy + 11);
+                }
+                var textRect = new Rectangle(gx + 19, 1, Width - gx - 24, Height - 3);
+                TextRenderer.DrawText(
+                    g,
+                    Text,
+                    Font,
+                    textRect,
+                    textCol,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            }
+            else
+            {
+                TextRenderer.DrawText(
+                    g,
+                    Text,
+                    Font,
+                    rect,
+                    textCol,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            }
+        }
+
+        private static GraphicsPath CreateRoundRect(Rectangle r, int radius)
+        {
+            int d = radius * 2;
+            var path = new GraphicsPath();
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+    }
+
+    internal sealed class FlatProgressBar : Control
+    {
+        private int _value;
+        public int Value
+        {
+            get { return _value; }
+            set
+            {
+                _value = Math.Max(0, Math.Min(100, value));
+                Invalidate();
+            }
+        }
+
+        public FlatProgressBar()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            Height = 10;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var bg = new SolidBrush(Color.FromArgb(30, 35, 45)))
+            {
+                g.FillRectangle(bg, 0, 0, Width, Height);
+            }
+            if (_value > 0)
+            {
+                int w = (int)(Width * (_value / 100.0));
+                if (w > 0)
+                {
+                    using (var fg = new SolidBrush(Color.FromArgb(249, 115, 22)))
+                    {
+                        g.FillRectangle(fg, 0, 0, w, Height);
+                    }
+                }
+            }
+        }
+    }
+
+    internal sealed class FlatSlider : Control
+    {
+        private int _min = 10;
+        private int _max = 85;
+        private int _value = 48;
+        private bool _dragging;
+
+        public event EventHandler ValueChanged;
+
+        public int Minimum
+        {
+            get { return _min; }
+            set { _min = value; Invalidate(); }
+        }
+
+        public int Maximum
+        {
+            get { return _max; }
+            set { _max = value; Invalidate(); }
+        }
+
+        public int Value
+        {
+            get { return _value; }
+            set
+            {
+                int clamped = Math.Max(_min, Math.Min(_max, value));
+                if (clamped != _value)
+                {
+                    _value = clamped;
+                    Invalidate();
+                    if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
+                }
+            }
+        }
+
+        public Color AccentColor { get; set; }
+
+        public FlatSlider()
+        {
+            AccentColor = Color.FromArgb(249, 115, 22);
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        private void UpdateFromMouse(int x)
+        {
+            int pad = 9;
+            int span = Math.Max(1, Width - pad * 2);
+            double ratio = Math.Max(0.0, Math.Min(1.0, (x - pad) / (double)span));
+            Value = _min + (int)Math.Round(ratio * (_max - _min));
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (Enabled && e.Button == MouseButtons.Left)
+            {
+                _dragging = true;
+                UpdateFromMouse(e.X);
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (_dragging && Enabled)
+            {
+                UpdateFromMouse(e.X);
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            _dragging = false;
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : Color.FromArgb(26, 31, 41));
+
+            int pad = 9;
+            int trackY = Height / 2;
+            int trackW = Math.Max(1, Width - pad * 2);
+            double ratio = (_max > _min) ? ((_value - _min) / (double)(_max - _min)) : 0.0;
+            int fillW = (int)Math.Round(trackW * ratio);
+
+            using (var trackPen = new Pen(Color.FromArgb(46, 53, 66), 5f))
+            {
+                trackPen.StartCap = LineCap.Round;
+                trackPen.EndCap = LineCap.Round;
+                g.DrawLine(trackPen, pad, trackY, pad + trackW, trackY);
+            }
+            if (fillW > 0)
+            {
+                using (var fillPen = new Pen(Enabled ? AccentColor : Color.FromArgb(80, 92, 106), 5f))
+                {
+                    fillPen.StartCap = LineCap.Round;
+                    fillPen.EndCap = LineCap.Round;
+                    g.DrawLine(fillPen, pad, trackY, pad + fillW, trackY);
+                }
+            }
+
+            int knobX = pad + fillW;
+            var knobRect = new Rectangle(knobX - 7, trackY - 7, 14, 14);
+            using (var kb = new SolidBrush(Enabled ? Color.FromArgb(245, 249, 252) : Color.FromArgb(130, 140, 152)))
+            using (var kp = new Pen(Enabled ? AccentColor : Color.FromArgb(80, 92, 106), 2f))
+            {
+                g.FillEllipse(kb, knobRect);
+                g.DrawEllipse(kp, knobRect);
+            }
+        }
+    }
+
+    internal sealed class ColorSwatchButton : Control
+    {
+        public Color SwatchColor { get; set; }
+        public bool Selected { get; set; }
+        private bool _hover;
+
+        public ColorSwatchButton(Color color)
+        {
+            SwatchColor = color;
+            Size = new Size(26, 26);
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : Color.FromArgb(26, 31, 41));
+
+            if (Selected || _hover)
+            {
+                using (var ring = new Pen(Selected ? Color.White : Color.FromArgb(180, 200, 220), Selected ? 2f : 1.3f))
+                {
+                    g.DrawEllipse(ring, 2, 2, Width - 5, Height - 5);
+                }
+            }
+            using (var b = new SolidBrush(SwatchColor))
+            {
+                g.FillEllipse(b, 5, 5, Width - 11, Height - 11);
+            }
+        }
+    }
+
+    internal sealed class WallpaperPreviewBox : Control
+    {
+        public Image Thumbnail { get; set; }
+        public Color AccentColor { get; set; }
+        public int DimPercent { get; set; }
+        public int PanelPercent { get; set; }
+        public string OverlayText { get; set; }
+
+        public WallpaperPreviewBox()
+        {
+            AccentColor = Color.FromArgb(249, 115, 22);
+            DimPercent = 48;
+            PanelPercent = 38;
+            OverlayText = "";
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+
+            var rect = new Rectangle(0, 0, Width - 1, Height - 1);
+            using (var bg = new SolidBrush(Color.FromArgb(16, 19, 25)))
+            {
+                g.FillRectangle(bg, rect);
+            }
+
+            if (Thumbnail != null)
+            {
+                float rw = (float)Width / Thumbnail.Width;
+                float rh = (float)Height / Thumbnail.Height;
+                float scale = Math.Max(rw, rh);
+                float dw = Thumbnail.Width * scale;
+                float dh = Thumbnail.Height * scale;
+                float dx = (Width - dw) / 2f;
+                float dy = (Height - dh) / 2f;
+                g.DrawImage(Thumbnail, dx, dy, dw, dh);
+
+                int alpha = Math.Max(15, Math.Min(220, (int)Math.Round(DimPercent * 2.55)));
+                using (var veil = new SolidBrush(Color.FromArgb(alpha, 0, 0, 0)))
+                {
+                    g.FillRectangle(veil, rect);
+                }
+            }
+            else
+            {
+                using (var grad = new LinearGradientBrush(
+                    rect,
+                    Color.FromArgb(22, 26, 35),
+                    Color.FromArgb(
+                        Math.Min(255, 20 + AccentColor.R / 5),
+                        Math.Min(255, 22 + AccentColor.G / 5),
+                        Math.Min(255, 28 + AccentColor.B / 5)),
+                    35f))
+                {
+                    g.FillRectangle(grad, rect);
+                }
+            }
+
+            // Mini sidebar + tinted channel-row highlight box reflecting PanelPercent & AccentColor
+            int boxAlpha = Math.Max(10, Math.Min(225, (int)Math.Round(PanelPercent * 2.55)));
+            using (var sb = new SolidBrush(Color.FromArgb(boxAlpha, 0, 0, 0)))
+            {
+                g.FillRectangle(sb, 4, 4, 38, Height - 26);
+            }
+            int pillAlpha = Math.Max(55, Math.Min(215, (int)Math.Round((PanelPercent * 0.65 + 26) * 2.55)));
+            using (var pill = new SolidBrush(Color.FromArgb(pillAlpha, AccentColor.R / 2 + 12, AccentColor.G / 2 + 12, AccentColor.B / 2 + 12)))
+            {
+                g.FillRectangle(pill, 7, 13, 32, 10);
+            }
+            using (var lb = new SolidBrush(Color.FromArgb(200, 238, 242, 248)))
+            {
+                g.FillRectangle(lb, 11, 17, 20, 2);
+                g.FillRectangle(lb, 48, 12, 50, 3);
+                g.FillRectangle(lb, 48, 20, 64, 3);
+                g.FillRectangle(lb, 48, 28, 42, 3);
+            }
+
+            if (!string.IsNullOrEmpty(OverlayText))
+            {
+                var bar = new Rectangle(1, Height - 20, Width - 2, 19);
+                using (var bb = new SolidBrush(Color.FromArgb(178, 10, 13, 18)))
+                {
+                    g.FillRectangle(bb, bar);
+                }
+                TextRenderer.DrawText(
+                    g,
+                    OverlayText,
+                    new Font("Microsoft JhengHei UI", 7.8f, FontStyle.Regular),
+                    bar,
+                    Color.FromArgb(232, 240, 248),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            }
+
+            using (var border = new Pen(AccentColor, 1.8f))
+            {
+                g.DrawRectangle(border, 1, 1, Width - 3, Height - 3);
+            }
+        }
+    }
+
+    internal sealed class LangChoiceCard : Button
+    {
+        public string MainTitle { get; set; }
+        public string SubTitle { get; set; }
+        public Color NormalBack { get; set; }
+        public Color HoverBack { get; set; }
+        public Color BorderCol { get; set; }
+        public Color TitleCol { get; set; }
+        private bool _hover;
+
+        public LangChoiceCard()
+        {
+            FlatStyle = FlatStyle.Flat;
+            FlatAppearance.BorderSize = 0;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Parent != null ? Parent.BackColor : Color.FromArgb(18, 21, 28));
+
+            var rect = new Rectangle(1, 1, Width - 3, Height - 3);
+            using (var path = new GraphicsPath())
+            {
+                int d = 24;
+                path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+                path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
+                path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+                path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
+                path.CloseFigure();
+
+                using (var fill = new SolidBrush(_hover ? HoverBack : NormalBack))
+                using (var pen = new Pen(_hover ? Color.FromArgb(251, 146, 60) : BorderCol, 1.6f))
+                {
+                    g.FillPath(fill, path);
+                    g.DrawPath(pen, path);
+                }
+            }
+
+            using (var fMain = new Font("Microsoft JhengHei UI", 13f, FontStyle.Bold))
+            using (var fSub = new Font("Microsoft JhengHei UI", 9f, FontStyle.Regular))
+            {
+                TextRenderer.DrawText(
+                    g, MainTitle ?? "", fMain,
+                    new Rectangle(8, 16, Width - 16, 30),
+                    TitleCol,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(
+                    g, SubTitle ?? "", fSub,
+                    new Rectangle(8, 46, Width - 16, 22),
+                    Color.FromArgb(154, 166, 184),
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            }
+        }
+    }
+
+    internal sealed class LanguagePickerForm : Form
+    {
+        public UiLang SelectedLanguage { get; private set; }
+
+        public LanguagePickerForm()
+        {
+            SelectedLanguage = UiLang.ZhTW;
+            Text = "Ember";
+            ClientSize = new Size(416, 212);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Color.FromArgb(18, 21, 28);
+            ForeColor = Color.FromArgb(242, 246, 250);
+            Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Regular);
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            var lblTitle = new Label
+            {
+                Text = "Ember",
+                Location = new Point(20, 20),
+                Size = new Size(376, 30),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Font = new Font("Microsoft JhengHei UI", 15f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(242, 246, 250),
+                UseMnemonic = false
+            };
+            Controls.Add(lblTitle);
+
+            var lblSub = new Label
+            {
+                Text = "選擇語言  /  Language",
+                Location = new Point(20, 52),
+                Size = new Size(376, 22),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Regular),
+                ForeColor = Color.FromArgb(154, 166, 184),
+                UseMnemonic = false
+            };
+            Controls.Add(lblSub);
+
+            var btnZh = new LangChoiceCard
+            {
+                Location = new Point(26, 92),
+                Size = new Size(174, 82),
+                MainTitle = "繁體中文",
+                SubTitle = "CN",
+                TitleCol = Color.FromArgb(251, 146, 60),
+                NormalBack = Color.FromArgb(34, 28, 26),
+                HoverBack = Color.FromArgb(46, 34, 28),
+                BorderCol = Color.FromArgb(180, 96, 46)
+            };
+            btnZh.Click += delegate
+            {
+                SelectedLanguage = UiLang.ZhTW;
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+            Controls.Add(btnZh);
+
+            var btnEn = new LangChoiceCard
+            {
+                Location = new Point(216, 92),
+                Size = new Size(174, 82),
+                MainTitle = "English",
+                SubTitle = "EN",
+                TitleCol = Color.FromArgb(242, 246, 250),
+                NormalBack = Color.FromArgb(26, 31, 41),
+                HoverBack = Color.FromArgb(36, 43, 56),
+                BorderCol = Color.FromArgb(66, 76, 94)
+            };
+            btnEn.Click += delegate
+            {
+                SelectedLanguage = UiLang.En;
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+            Controls.Add(btnEn);
+        }
+    }
+
+    internal sealed class InstallerForm : Form
+    {
+        private static readonly Color BgDark = Color.FromArgb(18, 21, 28);
+        private static readonly Color CardBg = Color.FromArgb(26, 31, 41);
+        private static readonly Color CardBorder = Color.FromArgb(44, 51, 64);
+        private static readonly Color AccentEmber = Color.FromArgb(249, 115, 22);
+        private static readonly Color AccentEmberHover = Color.FromArgb(251, 146, 60);
+        private static readonly Color TextPrimary = Color.FromArgb(242, 246, 250);
+        private static readonly Color TextMuted = Color.FromArgb(154, 166, 184);
+
+        private static readonly Color[] QuickSwatches = new[]
+        {
+            Color.FromArgb(249, 115, 22),   // Ember
+            Color.FromArgb(80, 200, 205),   // Cyan
+            Color.FromArgb(244, 114, 182),  // Sakura
+            Color.FromArgb(167, 139, 250),  // Lavender
+            Color.FromArgb(96, 165, 250),   // Sky
+            Color.FromArgb(52, 211, 153),   // Emerald
+            Color.FromArgb(251, 191, 36),   // Amber
+            Color.FromArgb(226, 232, 240)   // Pearl
+        };
+
+        private UiLang _lang = UiLang.ZhTW;
+        private List<DiscordInstall> _installs = new List<DiscordInstall>();
+        private ThemeImportChoice _themeChoice = ThemeImportChoice.Empty();
+        private Color _pickedAccent = Color.FromArgb(249, 115, 22);
+        private int _dimPercent = 48;
+        private int _panelPercent = 38;
+        private Image _previewImage;
+        private bool _busy;
+
+        private Label _lblTitle;
+        private Label _lblSubtitle;
+        private RoundedButton _btnLang;
+
+        private Panel _cardStatus;
+        private Label _lblStatusHeader;
+        private Label _lblDiscordFound;
+        private Label _lblModState;
+        private ComboBox _cmbInstalls;
+
+        private Panel _cardTheme;
+        private Label _lblThemeHeader;
+        private WallpaperPreviewBox _previewBox;
+        private RoundedButton _btnPickImage;
+        private RoundedButton _btnPickColor;
+        private List<ColorSwatchButton> _swatchButtons = new List<ColorSwatchButton>();
+        private Label _lblColorHex;
+        private Label _lblDimTitle;
+        private FlatSlider _sliderDim;
+        private Label _lblDimVal;
+        private Label _lblPanelTitle;
+        private FlatSlider _sliderPanel;
+        private Label _lblPanelVal;
+        private RoundedButton _btnApplyBgLive;
+        private RoundedButton _btnPickCss;
+        private RoundedButton _btnClearTheme;
+
+        private Panel _cardOptions;
+        private Label _lblOptionsHeader;
+        private CheckBox _chkPlugins;
+
+        private FlatProgressBar _progress;
+        private Label _lblProgressText;
+
+        private RoundedButton _btnInstall;
+        private RoundedButton _btnRepair;
+        private RoundedButton _btnUninstall;
+        private RoundedButton _btnLaunch;
+        private LinkLabel _lnkOpenFolder;
+        private Label _lblFooterTip;
+
+        public InstallerForm() : this(UiLang.ZhTW) { }
+
+        public InstallerForm(UiLang initialLang)
+        {
+            _lang = initialLang;
+            Text = "Ember";
+            ClientSize = new Size(560, 686);
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = BgDark;
+            ForeColor = TextPrimary;
+            Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Regular);
+
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            BuildUi();
+            RefreshDetection();
+            ApplyLanguage();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _previewImage != null)
+            {
+                try { _previewImage.Dispose(); } catch { }
+                _previewImage = null;
+            }
+            base.Dispose(disposing);
+        }
+
+        private static string ColorToHex(Color c)
+        {
+            return string.Format("#{0:x2}{1:x2}{2:x2}", c.R, c.G, c.B);
+        }
+
+        private Panel CreateCard(int x, int y, int w, int h)
+        {
+            var p = new Panel
+            {
+                Location = new Point(x, y),
+                Size = new Size(w, h),
+                BackColor = CardBg
+            };
+            p.Paint += delegate(object s, PaintEventArgs e)
+            {
+                using (var pen = new Pen(CardBorder, 1f))
+                {
+                    e.Graphics.DrawRectangle(pen, 0, 0, p.Width - 1, p.Height - 1);
+                }
+            };
+            return p;
+        }
+
+        private void BuildUi()
+        {
+            _lblTitle = new Label
+            {
+                Location = new Point(24, 16),
+                Size = new Size(406, 32),
+                Font = new Font("Microsoft JhengHei UI", 16f, FontStyle.Bold),
+                ForeColor = TextPrimary,
+                UseMnemonic = false
+            };
+            Controls.Add(_lblTitle);
+
+            _lblSubtitle = new Label
+            {
+                Location = new Point(25, 50),
+                Size = new Size(406, 22),
+                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Regular),
+                ForeColor = TextMuted,
+                UseMnemonic = false
+            };
+            Controls.Add(_lblSubtitle);
+
+            _btnLang = new RoundedButton
+            {
+                Location = new Point(442, 18),
+                Size = new Size(94, 32),
+                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
+                ForeColor = AccentEmberHover,
+                NormalBack = Color.FromArgb(34, 27, 25),
+                HoverBack = Color.FromArgb(46, 34, 29),
+                BorderCol = Color.FromArgb(148, 82, 42),
+                CornerRadius = 15,
+                DrawGlobe = true
+            };
+            _btnLang.Click += delegate
+            {
+                _lang = (_lang == UiLang.ZhTW) ? UiLang.En : UiLang.ZhTW;
+                ApplyLanguage();
+            };
+            Controls.Add(_btnLang);
+
+            // Card 1: Discord status
+            _cardStatus = CreateCard(24, 82, 512, 88);
+            _lblStatusHeader = new Label
+            {
+                Location = new Point(16, 10),
+                Size = new Size(320, 20),
+                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
+                ForeColor = AccentEmberHover,
+                UseMnemonic = false
+            };
+            _lblDiscordFound = new Label
+            {
+                Location = new Point(16, 33),
+                Size = new Size(480, 22),
+                Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Regular),
+                ForeColor = TextPrimary,
+                UseMnemonic = false
+            };
+            _lblModState = new Label
+            {
+                Location = new Point(16, 58),
+                Size = new Size(480, 22),
+                Font = new Font("Microsoft JhengHei UI", 8.8f, FontStyle.Regular),
+                ForeColor = TextMuted,
+                UseMnemonic = false
+            };
+            _cmbInstalls = new ComboBox
+            {
+                Location = new Point(348, 31),
+                Size = new Size(148, 24),
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = BgDark,
+                ForeColor = TextPrimary,
+                Visible = false
+            };
+            _cmbInstalls.SelectedIndexChanged += delegate { UpdateStatusText(); };
+
+            _cardStatus.Controls.Add(_lblStatusHeader);
+            _cardStatus.Controls.Add(_lblDiscordFound);
+            _cardStatus.Controls.Add(_lblModState);
+            _cardStatus.Controls.Add(_cmbInstalls);
+            Controls.Add(_cardStatus);
+
+            // Card 2: Appearance (Wallpaper + Color Palette + Dim + Box Opacity)
+            _cardTheme = CreateCard(24, 180, 512, 224);
+            _lblThemeHeader = new Label
+            {
+                Location = new Point(16, 10),
+                Size = new Size(480, 20),
+                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
+                ForeColor = AccentEmberHover,
+                UseMnemonic = false
+            };
+
+            _previewBox = new WallpaperPreviewBox
+            {
+                Location = new Point(16, 36),
+                Size = new Size(126, 76),
+                AccentColor = _pickedAccent,
+                DimPercent = _dimPercent,
+                PanelPercent = _panelPercent
+            };
+
+            _btnPickImage = new RoundedButton
+            {
+                Location = new Point(154, 36),
+                Size = new Size(168, 34),
+                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
+                ForeColor = TextPrimary,
+                NormalBack = Color.FromArgb(36, 42, 54),
+                HoverBack = Color.FromArgb(48, 56, 72),
+                BorderCol = Color.FromArgb(72, 82, 102),
+                CornerRadius = 8
+            };
+            _btnPickImage.Click += delegate { PickWallpaperImage(); };
+
+            _btnPickColor = new RoundedButton
+            {
+                Location = new Point(330, 36),
+                Size = new Size(166, 34),
+                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
+                ForeColor = TextPrimary,
+                NormalBack = Color.FromArgb(36, 42, 54),
+                HoverBack = Color.FromArgb(48, 56, 72),
+                BorderCol = Color.FromArgb(72, 82, 102),
+                CornerRadius = 8
+            };
+            _btnPickColor.Click += delegate { PickAccentColorDialog(); };
+
+            _swatchButtons.Clear();
+            for (int i = 0; i < QuickSwatches.Length; i++)
+            {
+                Color swCol = QuickSwatches[i];
+                var sw = new ColorSwatchButton(swCol)
+                {
+                    Location = new Point(154 + i * 32, 82),
+                    Selected = (i == 0)
+                };
+                sw.Click += delegate { SetPickedAccent(swCol); };
+                _swatchButtons.Add(sw);
+                _cardTheme.Controls.Add(sw);
+            }
+
+            _lblColorHex = new Label
+            {
+                Location = new Point(416, 84),
+                Size = new Size(80, 22),
+                TextAlign = ContentAlignment.MiddleRight,
+                Font = new Font("Consolas", 9f, FontStyle.Bold),
+                ForeColor = _pickedAccent,
+                Text = "#F97316",
+                UseMnemonic = false
+            };
+
+            // Slider 1: Background Dim
+            _lblDimTitle = new Label
+            {
+                Location = new Point(16, 120),
+                Size = new Size(124, 22),
+                Font = new Font("Microsoft JhengHei UI", 8.8f, FontStyle.Regular),
+                ForeColor = TextMuted,
+                TextAlign = ContentAlignment.MiddleLeft,
+                UseMnemonic = false
+            };
+            _sliderDim = new FlatSlider
+            {
+                Location = new Point(144, 120),
+                Size = new Size(298, 22),
+                Minimum = 10,
+                Maximum = 85,
+                Value = _dimPercent,
+                AccentColor = _pickedAccent
+            };
+            _sliderDim.ValueChanged += delegate
+            {
+                _dimPercent = _sliderDim.Value;
+                _themeChoice.DimPercent = _dimPercent;
+                _lblDimVal.Text = _dimPercent + "%";
+                _previewBox.DimPercent = _dimPercent;
+                _previewBox.Invalidate();
+            };
+            _lblDimVal = new Label
+            {
+                Location = new Point(448, 120),
+                Size = new Size(48, 22),
+                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
+                ForeColor = AccentEmberHover,
+                TextAlign = ContentAlignment.MiddleRight,
+                Text = "48%",
+                UseMnemonic = false
+            };
+
+            // Slider 2: Channel & UI Box Opacity
+            _lblPanelTitle = new Label
+            {
+                Location = new Point(16, 148),
+                Size = new Size(124, 22),
+                Font = new Font("Microsoft JhengHei UI", 8.8f, FontStyle.Regular),
+                ForeColor = TextMuted,
+                TextAlign = ContentAlignment.MiddleLeft,
+                UseMnemonic = false
+            };
+            _sliderPanel = new FlatSlider
+            {
+                Location = new Point(144, 148),
+                Size = new Size(298, 22),
+                Minimum = 0,
+                Maximum = 85,
+                Value = _panelPercent,
+                AccentColor = _pickedAccent
+            };
+            _sliderPanel.ValueChanged += delegate
+            {
+                _panelPercent = _sliderPanel.Value;
+                _themeChoice.PanelPercent = _panelPercent;
+                _lblPanelVal.Text = _panelPercent + "%";
+                _previewBox.PanelPercent = _panelPercent;
+                _previewBox.Invalidate();
+            };
+            _lblPanelVal = new Label
+            {
+                Location = new Point(448, 148),
+                Size = new Size(48, 22),
+                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
+                ForeColor = AccentEmberHover,
+                TextAlign = ContentAlignment.MiddleRight,
+                Text = "38%",
+                UseMnemonic = false
+            };
+
+            // Card 2 action row
+            _btnApplyBgLive = new RoundedButton
+            {
+                Location = new Point(16, 180),
+                Size = new Size(236, 32),
+                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(20, 14, 10),
+                NormalBack = AccentEmberHover,
+                HoverBack = Color.FromArgb(253, 168, 94),
+                BorderCol = AccentEmberHover,
+                CornerRadius = 8
+            };
+            _btnApplyBgLive.Click += delegate { ApplyVisualStudioNow(); };
+
+            _btnPickCss = new RoundedButton
+            {
+                Location = new Point(260, 180),
+                Size = new Size(144, 32),
+                Font = new Font("Microsoft JhengHei UI", 8.6f, FontStyle.Regular),
+                ForeColor = TextMuted,
+                NormalBack = Color.FromArgb(32, 37, 48),
+                HoverBack = Color.FromArgb(44, 51, 64),
+                BorderCol = Color.FromArgb(58, 66, 82),
+                CornerRadius = 8
+            };
+            _btnPickCss.Click += delegate { PickThemeCss(); };
+
+            _btnClearTheme = new RoundedButton
+            {
+                Location = new Point(412, 180),
+                Size = new Size(84, 32),
+                Font = new Font("Microsoft JhengHei UI", 8.6f, FontStyle.Regular),
+                ForeColor = Color.FromArgb(245, 168, 178),
+                NormalBack = Color.FromArgb(44, 28, 34),
+                HoverBack = Color.FromArgb(62, 36, 44),
+                BorderCol = Color.FromArgb(110, 56, 68),
+                CornerRadius = 8
+            };
+            _btnClearTheme.Click += delegate { ClearWallpaperAction(); };
+
+            _cardTheme.Controls.Add(_lblThemeHeader);
+            _cardTheme.Controls.Add(_previewBox);
+            _cardTheme.Controls.Add(_btnPickImage);
+            _cardTheme.Controls.Add(_btnPickColor);
+            _cardTheme.Controls.Add(_lblColorHex);
+            _cardTheme.Controls.Add(_lblDimTitle);
+            _cardTheme.Controls.Add(_sliderDim);
+            _cardTheme.Controls.Add(_lblDimVal);
+            _cardTheme.Controls.Add(_lblPanelTitle);
+            _cardTheme.Controls.Add(_sliderPanel);
+            _cardTheme.Controls.Add(_lblPanelVal);
+            _cardTheme.Controls.Add(_btnApplyBgLive);
+            _cardTheme.Controls.Add(_btnPickCss);
+            _cardTheme.Controls.Add(_btnClearTheme);
+            Controls.Add(_cardTheme);
+
+            // Card 3: Plugins
+            _cardOptions = CreateCard(24, 414, 512, 64);
+            _lblOptionsHeader = new Label
+            {
+                Location = new Point(16, 9),
+                Size = new Size(350, 20),
+                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
+                ForeColor = AccentEmberHover,
+                UseMnemonic = false
+            };
+            _chkPlugins = new CheckBox
+            {
+                Location = new Point(18, 32),
+                Size = new Size(482, 24),
+                Checked = true,
+                ForeColor = TextPrimary,
+                BackColor = CardBg,
+                UseMnemonic = false
+            };
+            _cardOptions.Controls.Add(_lblOptionsHeader);
+            _cardOptions.Controls.Add(_chkPlugins);
+            Controls.Add(_cardOptions);
+
+            // Progress Bar + Status
+            _progress = new FlatProgressBar
+            {
+                Location = new Point(24, 490),
+                Size = new Size(512, 8),
+                Value = 0
+            };
+            Controls.Add(_progress);
+
+            _lblProgressText = new Label
+            {
+                Location = new Point(24, 504),
+                Size = new Size(512, 22),
+                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Regular),
+                ForeColor = TextMuted,
+                UseMnemonic = false
+            };
+            Controls.Add(_lblProgressText);
+
+            // Main Action Buttons
+            _btnInstall = new RoundedButton
+            {
+                Location = new Point(24, 534),
+                Size = new Size(216, 44),
+                Font = new Font("Microsoft JhengHei UI", 10.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(20, 14, 10),
+                NormalBack = AccentEmber,
+                HoverBack = AccentEmberHover,
+                BorderCol = AccentEmber,
+                CornerRadius = 10
+            };
+            _btnInstall.Click += delegate { RunInstall(false); };
+            Controls.Add(_btnInstall);
+
+            _btnRepair = new RoundedButton
+            {
+                Location = new Point(250, 534),
+                Size = new Size(138, 44),
+                Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Bold),
+                ForeColor = TextPrimary,
+                NormalBack = Color.FromArgb(38, 44, 56),
+                HoverBack = Color.FromArgb(50, 58, 74),
+                BorderCol = Color.FromArgb(66, 76, 94),
+                CornerRadius = 10
+            };
+            _btnRepair.Click += delegate { RunInstall(true); };
+            Controls.Add(_btnRepair);
+
+            _btnUninstall = new RoundedButton
+            {
+                Location = new Point(398, 534),
+                Size = new Size(138, 44),
+                Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(255, 168, 178),
+                NormalBack = Color.FromArgb(56, 30, 36),
+                HoverBack = Color.FromArgb(74, 38, 46),
+                BorderCol = Color.FromArgb(148, 68, 80),
+                CornerRadius = 10
+            };
+            _btnUninstall.Click += delegate { RunUninstall(); };
+            Controls.Add(_btnUninstall);
+
+            // Launch Button
+            _btnLaunch = new RoundedButton
+            {
+                Location = new Point(24, 588),
+                Size = new Size(512, 42),
+                Font = new Font("Microsoft JhengHei UI", 10f, FontStyle.Bold),
+                ForeColor = AccentEmberHover,
+                NormalBack = Color.FromArgb(34, 27, 25),
+                HoverBack = Color.FromArgb(46, 34, 29),
+                BorderCol = Color.FromArgb(148, 82, 42),
+                CornerRadius = 10
+            };
+            _btnLaunch.Click += delegate { LaunchDiscord(); };
+            Controls.Add(_btnLaunch);
+
+            // Footer
+            _lblFooterTip = new Label
+            {
+                Location = new Point(24, 642),
+                Size = new Size(412, 24),
+                Font = new Font("Microsoft JhengHei UI", 8.5f, FontStyle.Regular),
+                ForeColor = TextMuted,
+                UseMnemonic = false
+            };
+            Controls.Add(_lblFooterTip);
+
+            _lnkOpenFolder = new LinkLabel
+            {
+                Location = new Point(440, 642),
+                Size = new Size(98, 22),
+                TextAlign = ContentAlignment.MiddleRight,
+                LinkColor = AccentEmberHover,
+                ActiveLinkColor = AccentEmber,
+                VisitedLinkColor = AccentEmberHover,
+                Font = new Font("Microsoft JhengHei UI", 8.5f, FontStyle.Regular)
+            };
+            _lnkOpenFolder.LinkClicked += delegate
+            {
+                var cur = SelectedInstall();
+                if (cur != null && Directory.Exists(cur.SunbirdHome))
+                {
+                    try { Process.Start("explorer.exe", cur.SunbirdHome); } catch { }
+                }
+            };
+            Controls.Add(_lnkOpenFolder);
+        }
+
+        private void SetPickedAccent(Color c)
+        {
+            _pickedAccent = c;
+            string hex = ColorToHex(c);
+            _themeChoice.AccentHex = hex;
+            _lblColorHex.Text = hex.ToUpperInvariant();
+            _lblColorHex.ForeColor = c;
+            _sliderDim.AccentColor = c;
+            _sliderDim.Invalidate();
+            _sliderPanel.AccentColor = c;
+            _sliderPanel.Invalidate();
+            _previewBox.AccentColor = c;
+            _previewBox.Invalidate();
+            foreach (var sw in _swatchButtons)
+            {
+                sw.Selected = (sw.SwatchColor.R == c.R && sw.SwatchColor.G == c.G && sw.SwatchColor.B == c.B);
+                sw.Invalidate();
+            }
+        }
+
+        private void PickAccentColorDialog()
+        {
+            using (var dlg = new ColorDialog())
+            {
+                dlg.FullOpen = true;
+                dlg.AnyColor = true;
+                dlg.Color = _pickedAccent;
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    SetPickedAccent(dlg.Color);
+                }
+            }
+        }
+
+        private void LoadPreviewImage(string path)
+        {
+            if (_previewImage != null)
+            {
+                _previewBox.Thumbnail = null;
+                try { _previewImage.Dispose(); } catch { }
+                _previewImage = null;
+            }
+            if (!string.IsNullOrEmpty(path) && File.Exists(path))
+            {
+                try
+                {
+                    byte[] bytes = File.ReadAllBytes(path);
+                    using (var ms = new MemoryStream(bytes))
+                    using (var img = Image.FromStream(ms))
+                    {
+                        _previewImage = new Bitmap(img, new Size(252, 152));
+                    }
+                    _previewBox.Thumbnail = _previewImage;
+                }
+                catch { }
+            }
+            _previewBox.Invalidate();
+        }
+
+        private void PickWallpaperImage()
+        {
+            bool zh = (_lang == UiLang.ZhTW);
+            using (var dlg = new OpenFileDialog())
+            {
+                dlg.Title = zh ? "選擇背景圖片" : "Select Background Image";
+                dlg.Filter = zh
+                    ? "圖片檔 (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp"
+                    : "Images (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp";
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    _themeChoice = new ThemeImportChoice
+                    {
+                        Kind = ThemeImportKind.ImageFile,
+                        FilePath = dlg.FileName,
+                        AccentHex = ColorToHex(_pickedAccent),
+                        DimPercent = _dimPercent,
+                        PanelPercent = _panelPercent
+                    };
+                    LoadPreviewImage(dlg.FileName);
+                    UpdateThemeLabel();
+                }
+            }
+        }
+
+        private void PickThemeCss()
+        {
+            bool zh = (_lang == UiLang.ZhTW);
+            using (var dlg = new OpenFileDialog())
+            {
+                dlg.Title = zh ? "匯入主題檔" : "Import Theme (.theme.css)";
+                dlg.Filter = zh
+                    ? "主題檔 (*.theme.css;*.css)|*.theme.css;*.css"
+                    : "Theme Files (*.theme.css;*.css)|*.theme.css;*.css";
+                string vencordThemes = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    "Vencord", "themes");
+                if (Directory.Exists(vencordThemes))
+                {
+                    dlg.InitialDirectory = vencordThemes;
+                }
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    _themeChoice = new ThemeImportChoice
+                    {
+                        Kind = ThemeImportKind.ThemeCssFile,
+                        FilePath = dlg.FileName,
+                        AccentHex = ColorToHex(_pickedAccent),
+                        DimPercent = _dimPercent,
+                        PanelPercent = _panelPercent
+                    };
+                    LoadPreviewImage(null);
+                    UpdateThemeLabel();
+                }
+            }
+        }
+
+        private void ApplyVisualStudioNow()
+        {
+            var cur = SelectedInstall();
+            if (cur == null) return;
+            bool zh = (_lang == UiLang.ZhTW);
+            try
+            {
+                _themeChoice.AccentHex = ColorToHex(_pickedAccent);
+                _themeChoice.DimPercent = _dimPercent;
+                _themeChoice.PanelPercent = _panelPercent;
+                string applied = CoreEngine.ApplyVisualStudioLive(cur, _themeChoice, _lang);
+                _themeChoice = new ThemeImportChoice
+                {
+                    Kind = ThemeImportKind.None,
+                    FilePath = null,
+                    AccentHex = ColorToHex(_pickedAccent),
+                    DimPercent = _dimPercent,
+                    PanelPercent = _panelPercent
+                };
+                UpdateThemeLabel();
+                bool running = Process.GetProcessesByName("Discord").Length > 0;
+                _lblProgressText.Text = zh
+                    ? (running
+                        ? "已儲存：" + applied + "（重開 Discord 生效，或於 Discord 內用 /bg 即時調整）"
+                        : "已套用：" + applied)
+                    : (running
+                        ? "Saved: " + applied + " (restart Discord to load, or use /bg inside Discord)"
+                        : "Applied: " + applied);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(
+                    this,
+                    (zh ? "套用失敗：" : "Failed to apply: ") + ex.Message,
+                    Text,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+        }
+
+        private void ClearWallpaperAction()
+        {
+            var cur = SelectedInstall();
+            bool zh = (_lang == UiLang.ZhTW);
+            _themeChoice = new ThemeImportChoice
+            {
+                Kind = ThemeImportKind.None,
+                FilePath = null,
+                AccentHex = ColorToHex(_pickedAccent),
+                DimPercent = _dimPercent,
+                PanelPercent = _panelPercent
+            };
+            LoadPreviewImage(null);
+            if (cur != null && !string.IsNullOrEmpty(CoreEngine.GetActiveThemeFile(cur)))
+            {
+                var ans = MessageBox.Show(
+                    this,
+                    zh ? "確定要清除目前套用的背景並恢復原版外觀？" : "Clear the active background and restore Discord's default look?",
+                    Text,
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question);
+                if (ans == DialogResult.Yes)
+                {
+                    CoreEngine.ClearActiveThemeLive(cur);
+                    bool running = Process.GetProcessesByName("Discord").Length > 0;
+                    _lblProgressText.Text = zh
+                        ? (running ? "已清除背景設定（重開 Discord 生效）。" : "已恢復原版外觀。")
+                        : (running ? "Background cleared (restart Discord to take effect)." : "Restored default appearance.");
+                }
+            }
+            UpdateThemeLabel();
+        }
+
+        private void UpdateThemeLabel()
+        {
+            bool zh = (_lang == UiLang.ZhTW);
+            var cur = SelectedInstall();
+
+            if (_themeChoice != null && _themeChoice.Kind != ThemeImportKind.None && !string.IsNullOrEmpty(_themeChoice.FilePath))
+            {
+                _previewBox.OverlayText = Path.GetFileName(_themeChoice.FilePath);
+                _previewBox.Invalidate();
+                return;
+            }
+
+            string existing = CoreEngine.GetActiveThemeFile(cur);
+            if (!string.IsNullOrEmpty(existing))
+            {
+                _previewBox.OverlayText = existing.Replace(".theme.css", "");
+                if (_previewImage == null && cur != null)
+                {
+                    try
+                    {
+                        string themePath = Path.Combine(cur.SunbirdHome, "themes", existing);
+                        if (File.Exists(themePath))
+                        {
+                            string css = File.ReadAllText(themePath, Encoding.UTF8);
+                            var m = Regex.Match(css, @"@image\s+([^\r\n;]+)", RegexOptions.IgnoreCase);
+                            if (m.Success)
+                            {
+                                string imgName = m.Groups[1].Value.Trim().Trim('\'', '"');
+                                if (!string.IsNullOrEmpty(imgName) && imgName.IndexOf("..", StringComparison.Ordinal) < 0 &&
+                                    imgName.IndexOf('\\') < 0 && imgName.IndexOf('/') < 0)
+                                {
+                                    string imgFull = Path.Combine(cur.SunbirdHome, "themes", imgName);
+                                    if (File.Exists(imgFull)) LoadPreviewImage(imgFull);
+                                }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+            else
+            {
+                _previewBox.OverlayText = zh ? "原版外觀" : "Default";
+            }
+            _previewBox.Invalidate();
+        }
+
+        private DiscordInstall SelectedInstall()
+        {
+            if (_installs.Count == 0) return null;
+            if (_cmbInstalls.Visible && _cmbInstalls.SelectedIndex >= 0 && _cmbInstalls.SelectedIndex < _installs.Count)
+            {
+                return _installs[_cmbInstalls.SelectedIndex];
+            }
+            return _installs[0];
+        }
+
+        private void RefreshDetection()
+        {
+            _installs = CoreEngine.DetectInstalls();
+            _cmbInstalls.Items.Clear();
+            foreach (var d in _installs)
+            {
+                _cmbInstalls.Items.Add(d);
+            }
+            if (_installs.Count > 0) _cmbInstalls.SelectedIndex = 0;
+            _cmbInstalls.Visible = _installs.Count > 1;
+            UpdateStatusText();
+        }
+
+        internal void SetLanguageForPreview(UiLang lang)
+        {
+            _lang = lang;
+            ApplyLanguage();
+        }
+
+        private void ApplyLanguage()
+        {
+            bool zh = (_lang == UiLang.ZhTW);
+            Text = "Ember";
+            _lblTitle.Text = "Ember";
+            _lblSubtitle.Text = zh
+                ? "Discord Phoenix 插件與主題"
+                : "Plugins & themes for Discord Phoenix";
+            _btnLang.Text = zh ? "中文" : "EN";
+
+            _lblStatusHeader.Text = "Discord";
+            _lblThemeHeader.Text = zh ? "背景與外觀" : "Appearance";
+            _btnPickImage.Text = zh ? "選擇圖片…" : "Image...";
+            _btnPickColor.Text = zh ? "調色盤…" : "Color...";
+            _lblDimTitle.Text = zh ? "背景暗度" : "Dim";
+            _lblPanelTitle.Text = zh ? "頻道與框體暗度" : "Box Opacity";
+            _btnApplyBgLive.Text = zh ? "套用背景（免重開）" : "Apply Live";
+            _btnPickCss.Text = zh ? "匯入主題檔…" : "Import Theme...";
+            _btnClearTheme.Text = zh ? "清除" : "Clear";
+
+            _lblOptionsHeader.Text = zh ? "插件" : "Plugins";
+            _chkPlugins.Text = zh
+                ? "安裝內建插件（16 項：外觀調色盤、防撤回、跨群表情、權限檢視等）"
+                : "Install built-in plugins (16: appearance, anti-delete, emojis, permissions, etc.)";
+
+            _btnInstall.Text = zh ? "安裝 / 更新" : "Install / Update";
+            _btnRepair.Text = zh ? "修復" : "Repair";
+            _btnUninstall.Text = zh ? "移除" : "Uninstall";
+            _btnLaunch.Text = zh ? "開啟 Discord" : "Launch Discord";
+            _lnkOpenFolder.Text = zh ? "設定資料夾" : "Open Folder";
+            _lblFooterTip.Text = zh
+                ? "在 Discord 內點上方畫筆圖示或輸入 /bg 可隨時調色。"
+                : "Click the top paintbrush icon or type /bg inside Discord anytime.";
+
+            if (!_busy && _progress.Value == 0)
+            {
+                _lblProgressText.Text = zh ? "就緒" : "Ready";
+            }
+
+            UpdateStatusText();
+            UpdateThemeLabel();
+        }
+
+        private void UpdateStatusText()
+        {
+            bool zh = (_lang == UiLang.ZhTW);
+            var cur = SelectedInstall();
+            bool installed = CoreEngine.IsInstalled(cur);
+            bool hasRemnant = CoreEngine.HasAnyRemnant(cur);
+
+            if (cur == null)
+            {
+                _lblDiscordFound.Text = zh
+                    ? "找不到 Discord Phoenix，請先安裝並開啟過一次。"
+                    : "Discord Phoenix not found. Please install and launch it once.";
+                _lblDiscordFound.ForeColor = Color.FromArgb(255, 198, 112);
+                _lblModState.Text = zh ? "狀態：未偵測到" : "Status: Not found";
+                _lblModState.ForeColor = TextMuted;
+            }
+            else
+            {
+                _lblDiscordFound.Text = string.Format("✓ Discord Phoenix ({0})", string.IsNullOrEmpty(cur.Version) ? "latest" : cur.Version);
+                _lblDiscordFound.ForeColor = Color.FromArgb(132, 232, 186);
+
+                if (installed)
+                {
+                    _lblModState.Text = zh
+                        ? "已安裝（正常開啟與重開機自動載入）"
+                        : "Installed (loads automatically on launch & reboot)";
+                    _lblModState.ForeColor = AccentEmberHover;
+                }
+                else
+                {
+                    _lblModState.Text = zh
+                        ? "尚未安裝"
+                        : "Not installed";
+                    _lblModState.ForeColor = TextMuted;
+                }
+            }
+
+            bool canAct = !_busy && cur != null;
+            _btnInstall.Enabled = canAct;
+            _btnRepair.Enabled = canAct;
+            _btnUninstall.Enabled = !_busy && hasRemnant;
+            _btnLaunch.Enabled = !_busy && cur != null;
+            _btnApplyBgLive.Enabled = !_busy && installed;
+            _lnkOpenFolder.Visible = cur != null && Directory.Exists(cur.SunbirdHome);
+            UpdateThemeLabel();
+        }
+
+        private void SetBusy(bool busy)
+        {
+            _busy = busy;
+            _chkPlugins.Enabled = !busy;
+            _btnPickImage.Enabled = !busy;
+            _btnPickColor.Enabled = !busy;
+            _btnPickCss.Enabled = !busy;
+            _btnClearTheme.Enabled = !busy;
+            _sliderDim.Enabled = !busy;
+            _sliderPanel.Enabled = !busy;
+            _btnLang.Enabled = !busy;
+            UpdateStatusText();
+        }
+
+        private async void RunInstall(bool repair)
+        {
+            var cur = SelectedInstall();
+            if (cur == null) return;
+            bool zh = (_lang == UiLang.ZhTW);
+
+            if (CoreEngine.IsDiscordRunning(cur))
+            {
+                var ans = MessageBox.Show(
+                    this,
+                    zh
+                        ? "Discord 正在執行中，需要先關閉才能套用。\n立即關閉並繼續？"
+                        : "Discord is running and must close before patching.\nClose Discord and continue?",
+                    Text,
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question);
+                if (ans != DialogResult.Yes) return;
+                CoreEngine.CloseDiscordProcesses(cur);
+            }
+
+            _themeChoice.AccentHex = ColorToHex(_pickedAccent);
+            _themeChoice.DimPercent = _dimPercent;
+            _themeChoice.PanelPercent = _panelPercent;
+            ThemeImportChoice themeChoice = _themeChoice;
+            bool wantPlugins = _chkPlugins.Checked;
+            UiLang lang = _lang;
+
+            SetBusy(true);
+            _progress.Value = 2;
+
+            try
+            {
+                await Task.Run(delegate
+                {
+                    CoreEngine.Install(cur, themeChoice, wantPlugins, repair, lang,
+                        delegate(int pct, string msg)
+                        {
+                            BeginInvoke((Action)delegate
+                            {
+                                _progress.Value = pct;
+                                _lblProgressText.Text = msg;
+                            });
+                        });
+                });
+
+                _themeChoice = ThemeImportChoice.Empty();
+                _themeChoice.AccentHex = ColorToHex(_pickedAccent);
+                _themeChoice.DimPercent = _dimPercent;
+                _themeChoice.PanelPercent = _panelPercent;
+                LoadPreviewImage(null);
+                RefreshDetection();
+                SetBusy(false);
+
+                if (CoreEngine.HasLegacyPhxCordCert())
+                {
+                    var cleanCert = MessageBox.Show(
+                        this,
+                        zh
+                            ? "偵測到舊版測試憑證，要順便移除嗎？"
+                            : "Remove legacy local root certificate from older test?",
+                        Text,
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Information);
+                    if (cleanCert == DialogResult.Yes)
+                    {
+                        CoreEngine.RemoveLegacyPhxCordCerts();
+                    }
+                }
+
+                bool hasTheme = !string.IsNullOrEmpty(CoreEngine.GetActiveThemeFile(cur));
+                string doneMsg = zh
+                    ? "安裝完成！現在可直接開啟原本的 Discord。\n\n" +
+                      (hasTheme ? "• 首次使用背景圖請點一次「Allow Native Code」。\n" : "") +
+                      "• 上方畫筆圖示或 /bg：調整調色盤、背景暗度與頻道框體。\n" +
+                      "• 使用者設定 → Sunbird：管理所有插件與主題。"
+                    : "Installation complete! Launch Discord normally.\n\n" +
+                      (hasTheme ? "• Click \"Allow Native Code\" once on first launch for wallpapers.\n" : "") +
+                      "• Top paintbrush icon or /bg: adjust colors, dimness & UI boxes.\n" +
+                      "• User Settings -> Sunbird: manage plugins & themes.";
+                MessageBox.Show(this, doneMsg, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                SetBusy(false);
+                _progress.Value = 0;
+                _lblProgressText.Text = zh ? "安裝失敗。" : "Installation failed.";
+                MessageBox.Show(
+                    this,
+                    (zh ? "安裝失敗：" : "Install failed: ") + ex.Message,
+                    Text,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
+            }
+        }
+
+        private async void RunUninstall()
+        {
+            var cur = SelectedInstall();
+            bool zh = (_lang == UiLang.ZhTW);
+
+            var confirm = MessageBox.Show(
+                this,
+                zh
+                    ? "確定要移除 Ember 並還原原始 Discord 主程式？（不影響帳號登入）"
+                    : "Uninstall Ember and restore original Discord? (Login data stays untouched.)",
+                Text,
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+            if (confirm != DialogResult.Yes) return;
+
+            if (cur != null && CoreEngine.IsDiscordRunning(cur))
+            {
+                CoreEngine.CloseDiscordProcesses(cur);
+            }
+
+            UiLang lang = _lang;
+            SetBusy(true);
+            _progress.Value = 10;
+
+            try
+            {
+                await Task.Run(delegate
+                {
+                    CoreEngine.Uninstall(cur, lang, delegate(int pct, string msg)
+                    {
+                        BeginInvoke((Action)delegate
+                        {
+                            _progress.Value = pct;
+                            _lblProgressText.Text = msg;
+                        });
+                    });
+                });
+
+                _themeChoice = ThemeImportChoice.Empty();
+                LoadPreviewImage(null);
+                RefreshDetection();
+                SetBusy(false);
+                MessageBox.Show(
+                    this,
+                    zh ? "已還原完成。" : "Uninstalled.",
+                    Text,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                SetBusy(false);
+                _progress.Value = 0;
+                MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void LaunchDiscord()
+        {
+            var cur = SelectedInstall();
+            if (cur == null) return;
+            bool zh = (_lang == UiLang.ZhTW);
+            if (CoreEngine.IsDiscordRunning(cur))
+            {
+                var ans = MessageBox.Show(
+                    this,
+                    zh
+                        ? "Discord 正在執行，立即重新啟動？"
+                        : "Discord is running. Restart now?",
+                    Text,
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question);
+                if (ans != DialogResult.Yes) return;
+                CoreEngine.CloseDiscordProcesses(cur);
+            }
+            try
+            {
+                CoreEngine.LaunchDiscord(cur);
+                _lblProgressText.Text = zh
+                    ? "已開啟 Discord。"
+                    : "Discord launched.";
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+    }
+}
