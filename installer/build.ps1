@@ -56,8 +56,6 @@ $outExe = Join-Path $ws 'Ember.exe'
 $srcCs  = Join-Path $PSScriptRoot 'EmberInstaller.cs'
 $resTpl = Join-Path $ws 'payload\themes\CustomBackground.template.css'
 $resJs0 = Join-Path $ws 'payload\plugins\ember-theme.js'
-$resJs1 = Join-Path $ws 'payload\plugins\ember-emoji.js'
-$resJs2 = Join-Path $ws 'payload\plugins\ember-helper.js'
 $resPre = Join-Path $ws 'payload\plugins\plugin-preset.json'
 
 & $csc /nologo /target:winexe /platform:x64 /optimize+ /utf8output `
@@ -70,8 +68,6 @@ $resPre = Join-Path $ws 'payload\plugins\plugin-preset.json'
   /r:System.Web.Extensions.dll `
   "/resource:$resTpl,CustomBackground.template.css" `
   "/resource:$resJs0,ember-theme.js" `
-  "/resource:$resJs1,ember-emoji.js" `
-  "/resource:$resJs2,ember-helper.js" `
   "/resource:$resPre,plugin-preset.json" `
   "$srcCs"
 

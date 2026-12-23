@@ -56,12 +56,17 @@ namespace EmberInstaller
                     }
                     var target = installs[0];
                     bool repair = false;
+                    bool withTheme = false;
                     UiLang cliLang = UiLang.ZhTW;
                     for (int i = 1; i < args.Length; i++)
                     {
                         if (string.Equals(args[i], "--repair", StringComparison.OrdinalIgnoreCase))
                         {
                             repair = true;
+                        }
+                        else if (string.Equals(args[i], "--with-theme", StringComparison.OrdinalIgnoreCase))
+                        {
+                            withTheme = true;
                         }
                         else if (string.Equals(args[i], "--en", StringComparison.OrdinalIgnoreCase))
                         {
@@ -77,7 +82,7 @@ namespace EmberInstaller
                         Console.WriteLine("Closing running Discord...");
                         CoreEngine.CloseDiscordProcesses(target);
                     }
-                    CoreEngine.Install(target, ThemeImportChoice.Empty(), true, repair, cliLang, delegate(int pct, string msg)
+                    CoreEngine.Install(target, ThemeImportChoice.Empty(), withTheme, repair, cliLang, delegate(int pct, string msg)
                     {
                         Console.WriteLine("[{0}%] {1}", pct, msg);
                     });
@@ -2921,22 +2926,17 @@ namespace EmberInstaller
                 "developer_mode=false\n" +
                 "channel=" + channelName + "\n");
 
-            // 5. Install official verified WASM plugins
+            // 5. Optional theme/background support (default is clean with no pre-installed plugins;
+            //    users pick any plugins themselves inside Discord's Plugin Catalog)
             var preset = LoadPreset();
+            bool hasExistingTheme = !string.IsNullOrEmpty(GetActiveThemeFile(install));
+            bool needThemeSupport = installPlugins ||
+                (themeChoice != null && themeChoice.Kind != ThemeImportKind.None) ||
+                hasExistingTheme;
             var toInstallWasm = new List<PresetPlugin>();
-            if (installPlugins)
+            if (needThemeSupport)
             {
                 toInstallWasm.AddRange(preset.wasmPlugins);
-            }
-            else if (themeChoice != null && themeChoice.Kind != ThemeImportKind.None)
-            {
-                foreach (var p in preset.wasmPlugins)
-                {
-                    if (p.name == "desktop-themes" || p.name == "shader-background")
-                    {
-                        toInstallWasm.Add(p);
-                    }
-                }
             }
 
             if (toInstallWasm.Count > 0)
@@ -2988,21 +2988,17 @@ namespace EmberInstaller
                 }
             }
 
-            // Install Ember JS plugins (localized to user's chosen language) & clean old filenames
+            // Install optional Ember appearance helper only when theme/background support is requested
             foreach (string legacyJs in new[] { "easy-background.js", "zh-emoji-links.js", "zh-guide-helper.js" })
             {
                 string legacyPath = Path.Combine(pluginsDir, legacyJs);
                 try { if (File.Exists(legacyPath)) File.Delete(legacyPath); } catch { }
             }
-            if (preset.jsPlugins != null)
+            if (needThemeSupport && preset.jsPlugins != null)
             {
-                report(84, zh ? "正在安裝 Ember 內建插件…" : "Installing Ember plugins...");
+                report(84, zh ? "正在安裝外觀調色盤…" : "Installing appearance helper...");
                 foreach (var js in preset.jsPlugins)
                 {
-                    if (!installPlugins && !string.Equals(js.file, "ember-theme.js", StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
                     string rawCode = LoadEmbeddedOrFile(js.file, Path.Combine("payload", "plugins", js.file));
                     string localized = LocalizeJsPlugin(rawCode, lang);
                     WriteUtf8NoBom(Path.Combine(pluginsDir, js.file), localized);
@@ -3168,12 +3164,10 @@ namespace EmberInstaller
                     return 3;
                 }
 
-                // 2. Embedded generic template + JS plugins
+                // 2. Embedded generic template + optional appearance helper
                 var preset = CoreEngine.LoadPreset();
                 string tpl = CoreEngine.LoadEmbeddedOrFile("CustomBackground.template.css", Path.Combine("payload", "themes", "CustomBackground.template.css"));
                 string js0 = CoreEngine.LoadEmbeddedOrFile("ember-theme.js", Path.Combine("payload", "plugins", "ember-theme.js"));
-                string js1 = CoreEngine.LoadEmbeddedOrFile("ember-emoji.js", Path.Combine("payload", "plugins", "ember-emoji.js"));
-                string js2 = CoreEngine.LoadEmbeddedOrFile("ember-helper.js", Path.Combine("payload", "plugins", "ember-helper.js"));
                 string js0Zh = CoreEngine.LocalizeJsPlugin(js0, UiLang.ZhTW);
                 string js0En = CoreEngine.LocalizeJsPlugin(js0, UiLang.En);
                 if (!tpl.Contains("{{IMAGE_FILE}}") || !tpl.Contains("{{PANEL}}") ||
@@ -4397,7 +4391,7 @@ namespace EmberInstaller
             {
                 Location = new Point(18, 32),
                 Size = new Size(482, 24),
-                Checked = true,
+                Checked = false,
                 ForeColor = TextPrimary,
                 BackColor = CardBg,
                 UseMnemonic = false
@@ -4796,14 +4790,14 @@ namespace EmberInstaller
             _btnPickColor.Text = zh ? "調色盤…" : "Color...";
             _lblDimTitle.Text = zh ? "背景暗度" : "Dim";
             _lblPanelTitle.Text = zh ? "頻道與框體暗度" : "Box Opacity";
-            _btnApplyBgLive.Text = zh ? "套用背景（免重開）" : "Apply Live";
+            _btnApplyBgLive.Text = zh ? "儲存外觀" : "Save Look";
             _btnPickCss.Text = zh ? "匯入主題檔…" : "Import Theme...";
             _btnClearTheme.Text = zh ? "清除" : "Clear";
 
-            _lblOptionsHeader.Text = zh ? "插件" : "Plugins";
+            _lblOptionsHeader.Text = zh ? "附加選項" : "Options";
             _chkPlugins.Text = zh
-                ? "安裝內建插件（16 項：外觀調色盤、防撤回、跨群表情、權限檢視等）"
-                : "Install built-in plugins (16: appearance, anti-delete, emojis, permissions, etc.)";
+                ? "同時安裝外觀調色盤（/bg；預設不預裝任何插件，請於商店自選）"
+                : "Include appearance palette (/bg; default installs no extra plugins)";
 
             _btnInstall.Text = zh ? "安裝 / 更新" : "Install / Update";
             _btnRepair.Text = zh ? "修復" : "Repair";
@@ -4811,8 +4805,8 @@ namespace EmberInstaller
             _btnLaunch.Text = zh ? "開啟 Discord" : "Launch Discord";
             _lnkOpenFolder.Text = zh ? "設定資料夾" : "Open Folder";
             _lblFooterTip.Text = zh
-                ? "在 Discord 內點上方畫筆圖示或輸入 /bg 可隨時調色。"
-                : "Click the top paintbrush icon or type /bg inside Discord anytime.";
+                ? "安裝後於 Discord「使用者設定 → Ember 設定 → 插件商店」自由挑選插件。"
+                : "Pick plugins anytime in Discord: User Settings -> Sunbird -> Plugin Catalog.";
 
             if (!_busy && _progress.Value == 0)
             {
@@ -4954,15 +4948,16 @@ namespace EmberInstaller
                 }
 
                 bool hasTheme = !string.IsNullOrEmpty(CoreEngine.GetActiveThemeFile(cur));
+                bool hasPalette = wantPlugins || hasTheme;
                 string doneMsg = zh
                     ? "安裝完成！現在可直接開啟原本的 Discord。\n\n" +
+                      "• 使用者設定 → Ember 設定 → 插件商店：自由挑選安裝需要的插件。\n" +
                       (hasTheme ? "• 首次使用背景圖請點一次「Allow Native Code」。\n" : "") +
-                      "• 上方畫筆圖示或 /bg：調整調色盤、背景暗度與頻道框體。\n" +
-                      "• 使用者設定 → Sunbird：管理所有插件與主題。"
+                      (hasPalette ? "• 上方調色盤圖示或 /bg：即時調整配色、背景暗度與頻道框體。" : "")
                     : "Installation complete! Launch Discord normally.\n\n" +
+                      "• User Settings -> Sunbird -> Plugin Catalog: install any plugins you want.\n" +
                       (hasTheme ? "• Click \"Allow Native Code\" once on first launch for wallpapers.\n" : "") +
-                      "• Top paintbrush icon or /bg: adjust colors, dimness & UI boxes.\n" +
-                      "• User Settings -> Sunbird: manage plugins & themes.";
+                      (hasPalette ? "• Top palette icon or /bg: adjust colors, dimness & UI boxes." : "");
                 MessageBox.Show(this, doneMsg, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)

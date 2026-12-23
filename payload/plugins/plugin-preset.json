@@ -2,22 +2,9 @@
   "schema": 1,
   "wasmPlugins": [
     { "name": "desktop-themes", "source": "assets", "zh": "主題引擎", "en": "Desktop Themes" },
-    { "name": "shader-background", "source": "registry", "zh": "背景渲染引擎", "en": "Background Engine" },
-    { "name": "message-logger", "source": "registry", "zh": "防撤回與編輯紀錄", "en": "Message Logger" },
-    { "name": "permissions-viewer", "source": "registry", "zh": "權限檢視", "en": "Permissions Viewer" },
-    { "name": "no-telemetry", "source": "assets", "zh": "隱私保護", "en": "No Telemetry" },
-    { "name": "fix-embeds", "source": "assets", "zh": "修復社群預覽", "en": "Fix Embeds" },
-    { "name": "spotify-tweaks", "source": "assets", "zh": "Spotify 預覽", "en": "Spotify Tweaks" },
-    { "name": "taptap", "source": "assets", "zh": "雙擊回覆與編輯", "en": "TapTap" },
-    { "name": "clear-urls", "source": "assets", "zh": "清除網址追蹤碼", "en": "Clear URLs" },
-    { "name": "view-icons", "source": "assets", "zh": "頭像檢視", "en": "View Icons" },
-    { "name": "image-zoom", "source": "assets", "zh": "圖片放大鏡", "en": "Image Zoom" },
-    { "name": "member-count", "source": "assets", "zh": "伺服器人數", "en": "Member Count" },
-    { "name": "quick-delete", "source": "assets", "zh": "快速刪除", "en": "Quick Delete" }
+    { "name": "shader-background", "source": "registry", "zh": "背景渲染引擎", "en": "Background Engine" }
   ],
   "jsPlugins": [
-    { "file": "ember-theme.js", "zh": "Ember 外觀與調色盤", "en": "Ember Appearance" },
-    { "file": "ember-emoji.js", "zh": "Ember 跨群表情與貼圖", "en": "Ember Emojis" },
-    { "file": "ember-helper.js", "zh": "Ember 工具與總覽", "en": "Ember Helper" }
+    { "file": "ember-theme.js", "zh": "Ember 外觀與調色盤", "en": "Ember Appearance" }
   ]
 }
