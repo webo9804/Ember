@@ -133,14 +133,18 @@
 @shader background {
   @fragment
   fn main(@builtin(position) pos: vec4f) -> @location(0) vec4f {
-    let uv = sunbird_cover(pos.xy);
-    let tex = sunbird_image(uv);
+    let tex = sunbird_image(sunbird_cover(pos.xy));
     let brightness = clamp(1.0 - sunbird.param.dim, 0.12, 0.95);
-    let base_rgb = mix(tex.rgb, sunbird.param.accent, clamp(sunbird.param.tint, 0.0, 0.45)) * brightness;
-    let uv_n = pos.xy / max(sunbird.resolution, vec2f(1.0));
-    let dist = length((uv_n - vec2f(0.5, 0.5)) * vec2f(1.15, 1.0));
-    let edge = smoothstep(0.25, 0.92, dist) * sunbird.param.glow;
-    let rgb = base_rgb + sunbird.param.accent * edge * 0.45;
+    var rgb = tex.rgb;
+    if (sunbird.param.tint > 0.001) {
+      rgb = mix(rgb, sunbird.param.accent, min(sunbird.param.tint, 0.45));
+    }
+    rgb = rgb * brightness;
+    if (sunbird.param.glow > 0.001) {
+      let d = (pos.xy / max(sunbird.resolution, vec2f(1.0)) - vec2f(0.5, 0.5)) * vec2f(1.15, 1.0);
+      let edge = smoothstep(0.0625, 0.8464, dot(d, d)) * sunbird.param.glow;
+      rgb = rgb + sunbird.param.accent * (edge * 0.45);
+    }
     return vec4f(clamp(rgb, vec3f(0.0), vec3f(1.0)), 1.0);
   }
 }

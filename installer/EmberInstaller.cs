@@ -34,6 +34,8 @@ namespace EmberInstaller
             ServicePointManager.SecurityProtocol =
                 (SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
             ServicePointManager.Expect100Continue = false;
+            ServicePointManager.DefaultConnectionLimit = 16;
+            ServicePointManager.UseNagleAlgorithm = false;
 
             if (args != null && args.Length > 0 &&
                 string.Equals(args[0], "--self-test", StringComparison.OrdinalIgnoreCase))
@@ -247,6 +249,24 @@ namespace EmberInstaller
         public static uint Compute(byte[] bytes)
         {
             return Compute(bytes, 0, bytes.Length);
+        }
+
+        public static uint ComputeFile(string path)
+        {
+            uint crc = 0xFFFFFFFFu;
+            byte[] buf = new byte[65536];
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536))
+            {
+                int read;
+                while ((read = fs.Read(buf, 0, buf.Length)) > 0)
+                {
+                    for (int i = 0; i < read; i++)
+                    {
+                        crc = Table[(crc ^ buf[i]) & 0xFFu] ^ (crc >> 8);
+                    }
+                }
+            }
+            return crc ^ 0xFFFFFFFFu;
         }
 
         public static uint Compute(byte[] bytes, int offset, int length)
@@ -1088,16 +1108,21 @@ namespace EmberInstaller
 
             using (var resp = (HttpWebResponse)req.GetResponse())
             using (var stream = resp.GetResponseStream())
-            using (var ms = new MemoryStream())
             {
                 if (stream == null) throw new IOException("Empty HTTP response from " + url);
-                byte[] buf = new byte[65536];
-                int read;
-                while ((read = stream.Read(buf, 0, buf.Length)) > 0)
+                int cap = (resp.ContentLength > 0 && resp.ContentLength < 128L * 1024 * 1024)
+                    ? (int)resp.ContentLength
+                    : 65536;
+                using (var ms = new MemoryStream(cap))
                 {
-                    ms.Write(buf, 0, read);
+                    byte[] buf = new byte[65536];
+                    int read;
+                    while ((read = stream.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        ms.Write(buf, 0, read);
+                    }
+                    return ms.ToArray();
                 }
-                return ms.ToArray();
             }
         }
 
@@ -1110,19 +1135,24 @@ namespace EmberInstaller
         {
             byte[] pat = Encoding.ASCII.GetBytes(needle);
             if (pat.Length == 0 || haystack.Length < pat.Length) return false;
+            byte first = pat[0];
             int limit = haystack.Length - pat.Length;
-            for (int i = 0; i <= limit; i++)
+            int pos = 0;
+            while (pos <= limit)
             {
+                int idx = Array.IndexOf(haystack, first, pos, limit - pos + 1);
+                if (idx < 0) return false;
                 bool ok = true;
-                for (int j = 0; j < pat.Length; j++)
+                for (int j = 1; j < pat.Length; j++)
                 {
-                    if (haystack[i + j] != pat[j])
+                    if (haystack[idx + j] != pat[j])
                     {
                         ok = false;
                         break;
                     }
                 }
                 if (ok) return true;
+                pos = idx + 1;
             }
             return false;
         }
@@ -1301,24 +1331,86 @@ namespace EmberInstaller
             return Regex.Replace(css, @"/\*[\s\S]*?\*/", " ");
         }
 
+        private static System.Drawing.Imaging.ImageCodecInfo GetJpegEncoder()
+        {
+            foreach (var c in System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders())
+            {
+                if (string.Equals(c.MimeType, "image/jpeg", StringComparison.OrdinalIgnoreCase)) return c;
+            }
+            return null;
+        }
+
         private static byte[] EnsurePngOrJpg(byte[] bytes, out string ext)
         {
             ext = DetectImageExt(bytes);
-            if (ext != null) return bytes;
-            // Fallback: convert BMP/GIF/TIFF/etc. via GDI+ to PNG so shader-background can load it
+            // Optimize huge wallpapers (>2560px or >2MB opaque PNG) to reduce Discord startup decode latency and GPU VRAM
             try
             {
                 using (var ms = new MemoryStream(bytes))
-                using (var img = Image.FromStream(ms))
-                using (var outMs = new MemoryStream())
+                using (var img = Image.FromStream(ms, false, false))
                 {
-                    img.Save(outMs, System.Drawing.Imaging.ImageFormat.Png);
-                    ext = ".png";
-                    return outMs.ToArray();
+                    const int MaxEdge = 2560;
+                    bool tooBig = img.Width > MaxEdge || img.Height > MaxEdge;
+                    bool hasAlpha = (img.PixelFormat & System.Drawing.Imaging.PixelFormat.Alpha) != 0 &&
+                                    img.PixelFormat != System.Drawing.Imaging.PixelFormat.Format32bppRgb;
+                    bool heavyPng = (ext == ".png" && bytes.Length > 2 * 1024 * 1024 && !hasAlpha);
+                    if (ext != null && !tooBig && !heavyPng)
+                    {
+                        return bytes;
+                    }
+
+                    int dstW = img.Width;
+                    int dstH = img.Height;
+                    if (tooBig)
+                    {
+                        double scale = (double)MaxEdge / Math.Max(img.Width, img.Height);
+                        dstW = Math.Max(1, (int)Math.Round(img.Width * scale));
+                        dstH = Math.Max(1, (int)Math.Round(img.Height * scale));
+                    }
+
+                    using (var bmp = new Bitmap(dstW, dstH, hasAlpha
+                        ? System.Drawing.Imaging.PixelFormat.Format32bppArgb
+                        : System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                    {
+                        using (var g = Graphics.FromImage(bmp))
+                        {
+                            g.CompositingQuality = CompositingQuality.HighQuality;
+                            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            g.SmoothingMode = SmoothingMode.HighQuality;
+                            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                            g.DrawImage(img, 0, 0, dstW, dstH);
+                        }
+                        using (var outMs = new MemoryStream())
+                        {
+                            var jpgEnc = !hasAlpha ? GetJpegEncoder() : null;
+                            if (jpgEnc != null)
+                            {
+                                using (var ep = new System.Drawing.Imaging.EncoderParameters(1))
+                                {
+                                    ep.Param[0] = new System.Drawing.Imaging.EncoderParameter(
+                                        System.Drawing.Imaging.Encoder.Quality, 92L);
+                                    bmp.Save(outMs, jpgEnc, ep);
+                                }
+                                ext = ".jpg";
+                            }
+                            else
+                            {
+                                bmp.Save(outMs, System.Drawing.Imaging.ImageFormat.Png);
+                                ext = ".png";
+                            }
+                            byte[] optimized = outMs.ToArray();
+                            if (ext == DetectImageExt(bytes) && !tooBig && optimized.Length >= bytes.Length)
+                            {
+                                return bytes;
+                            }
+                            return optimized;
+                        }
+                    }
                 }
             }
             catch
             {
+                if (ext != null) return bytes;
                 ext = null;
                 return null;
             }
@@ -1949,26 +2041,151 @@ namespace EmberInstaller
             }
             if (textSize < 256 || rdataSize < 256) return origBytes;
 
-            // Index RIP-relative LEA instructions in .text pointing into .rdata
-            var leaMap = new Dictionary<uint, List<uint>>();
-            for (uint i = 0; i + 7 <= textSize; i++)
+            // Define unique UI localization map up front so we only index the ~110 target RVAs
+            // instead of allocating ~200,000 List<uint> objects across the entire .text section
+            var uiMap = new KeyValuePair<string, string>[]
             {
-                uint f = textPtr + i;
+                new KeyValuePair<string, string>("Sunbird Settings", "Ember 設定"),
+                new KeyValuePair<string, string>("Reload All", "全部重載"),
+                new KeyValuePair<string, string>("DevTools", "開發者工具"),
+                new KeyValuePair<string, string>("Safe mode: plugins off", "安全模式：插件已停用"),
+                new KeyValuePair<string, string>("Search for a plugin...", "搜尋插件…"),
+                new KeyValuePair<string, string>("Nothing here", "沒有符合的項目"),
+
+                // General tab
+                new KeyValuePair<string, string>("Startup", "啟動設定"),
+                new KeyValuePair<string, string>("Staff Unlock", "解鎖官方內部設定"),
+                new KeyValuePair<string, string>("Unlock Discord staff-only settings, experiments, and internal developer menus.", "啟用 Discord 內部實驗功能與開發者選單。"),
+                new KeyValuePair<string, string>("Developer Mode", "開發者模式"),
+                new KeyValuePair<string, string>("Unlock unsupported options such as installing any Windows Discord build from manifests. You will not receive support while this is enabled.", "解鎖進階選項（例如安裝指定版本的 Discord 封裝）。啟用期間不提供支援。"),
+                new KeyValuePair<string, string>("Runtime Console & DevTools", "開發者主控台"),
+                new KeyValuePair<string, string>("Safe Mode", "安全模式"),
+                new KeyValuePair<string, string>("Restart Discord with every plugin off for one start, to find one that crashes or freezes it. Your plugin choices are kept.", "暫時停用全部插件並重開一次以排查問題，原有設定不會遺失。"),
+                new KeyValuePair<string, string>("Restart Without Plugins", "無插件重啟"),
+                new KeyValuePair<string, string>("Start Sunbird on login", "開機自動啟動"),
+                new KeyValuePair<string, string>("Open Discord with Sunbird when you sign in to your computer.", "登入 Windows 時自動啟動含插件的 Discord。"),
+                new KeyValuePair<string, string>("Start minimized on login", "開機時最小化啟動"),
+                new KeyValuePair<string, string>("Open Discord in the system tray when Sunbird starts at Windows sign-in.", "開機自動啟動時將 Discord 縮小至系統匣。"),
+                new KeyValuePair<string, string>("Auto-update Sunbird on launch", "啟動時自動檢查更新"),
+                new KeyValuePair<string, string>("Download the newest Sunbird loader each time the launcher starts Discord.", "啟動時自動檢查底層引擎更新。"),
+                new KeyValuePair<string, string>("Patch Health", "相容狀態"),
+
+                // Plugins tab
+                new KeyValuePair<string, string>("Show All", "顯示全部"),
+                new KeyValuePair<string, string>("Show Enabled", "只顯示已啟用"),
+                new KeyValuePair<string, string>("Show Disabled", "只顯示已停用"),
+                new KeyValuePair<string, string>("Enable All", "全部啟用"),
+                new KeyValuePair<string, string>("Disable All", "全部停用"),
+                new KeyValuePair<string, string>("Install from URL", "從網址安裝"),
+                new KeyValuePair<string, string>("Install from File", "從檔案安裝"),
+                new KeyValuePair<string, string>("Open Plugins Folder", "開啟插件資料夾"),
+                new KeyValuePair<string, string>("Import Plugin List", "匯入插件清單"),
+                new KeyValuePair<string, string>("Export Plugin List", "匯出插件清單"),
+                new KeyValuePair<string, string>("No plugins match the current filters.", "找不到符合篩選條件的插件。"),
+                new KeyValuePair<string, string>("Broken on this Discord build", "此 Discord 版本暫不支援"),
+
+                // Themes tab
+                new KeyValuePair<string, string>("One theme shows at a time. Turning it off brings back Discord's colors.", "同時僅套用一個主題，關閉開關即可恢復原版配色。"),
+                new KeyValuePair<string, string>("Open Themes Folder", "開啟主題資料夾"),
+                new KeyValuePair<string, string>("Import a .theme.css file or link, or put one in the themes folder.", "可匯入 .theme.css 主題檔，或直接放入主題資料夾。"),
+
+                // Catalog tab
+                new KeyValuePair<string, string>("Desktop Ready", "支援桌面版"),
+                new KeyValuePair<string, string>("Partial Desktop Support", "部分支援桌面版"),
+                new KeyValuePair<string, string>("Add Repository", "新增插件來源"),
+                new KeyValuePair<string, string>("Hide Installed", "隱藏已安裝"),
+                new KeyValuePair<string, string>("Fetching catalog...", "正在載入插件清單…"),
+                new KeyValuePair<string, string>("Could not reach catalog", "無法連線至插件商店"),
+                new KeyValuePair<string, string>("Plugin Repositories", "第三方插件來源"),
+
+                // Updater tab
+                new KeyValuePair<string, string>("Sunbird Updates", "引擎更新"),
+                new KeyValuePair<string, string>("Check for Updates", "檢查更新"),
+                new KeyValuePair<string, string>("Apply Updates", "套用更新"),
+                new KeyValuePair<string, string>("Restart Sunbird", "重新啟動"),
+                new KeyValuePair<string, string>("Checking for updates...", "正在檢查更新…"),
+                new KeyValuePair<string, string>("Prerelease Channel", "搶先測試版通道"),
+                new KeyValuePair<string, string>("Restart Needed", "需要重新啟動"),
+                new KeyValuePair<string, string>("Sunbird Discord Server", "底層引擎官方群組"),
+                new KeyValuePair<string, string>("Get help, report bugs, and follow new releases.", "回報相容問題與追蹤底層引擎更新。"),
+                new KeyValuePair<string, string>("Join Server", "加入伺服器")
+            };
+
+            // Zero-allocation ASCII scanner over .rdata using CLR SIMD Array.IndexOf
+            int rdataStart = (int)rdataPtr;
+            int rdataEnd = (int)(rdataPtr + rdataSize);
+            var rvaCache = new Dictionary<string, List<uint>>(128, StringComparer.Ordinal);
+            Func<string, List<uint>> findRvas = delegate(string s)
+            {
+                List<uint> cached;
+                if (rvaCache.TryGetValue(s, out cached)) return cached;
+                var rvas = new List<uint>(2);
+                byte[] pat = Encoding.ASCII.GetBytes(s);
+                if (pat.Length > 0 && pat.Length <= rdataSize)
+                {
+                    byte first = pat[0];
+                    int limit = rdataEnd - pat.Length;
+                    int pos = rdataStart;
+                    while (pos <= limit)
+                    {
+                        int idx = Array.IndexOf(origBytes, first, pos, limit - pos + 1);
+                        if (idx < 0) break;
+                        bool ok = true;
+                        for (int j = 1; j < pat.Length; j++)
+                        {
+                            if (origBytes[idx + j] != pat[j]) { ok = false; break; }
+                        }
+                        if (ok) rvas.Add(rdataVa + (uint)(idx - rdataStart));
+                        pos = idx + 1;
+                    }
+                }
+                rvaCache[s] = rvas;
+                return rvas;
+            };
+
+            // Pre-collect ONLY the target .rdata RVAs we care about
+            var wantedRvas = new HashSet<uint>();
+            string[] extraKeys = new[]
+            {
+                "Reinstall", "Delete", "Themes", "Sunbird", "Developer", "Plugins", "Plugin Catalog"
+            };
+            foreach (string k in extraKeys)
+            {
+                foreach (uint r in findRvas(k)) wantedRvas.Add(r);
+            }
+            foreach (var kv in uiMap)
+            {
+                foreach (uint r in findRvas(kv.Key)) wantedRvas.Add(r);
+            }
+
+            // Single linear scan of .text recording ONLY LEAs that reference a wanted target RVA
+            var leaMap = new Dictionary<uint, List<uint>>(wantedRvas.Count);
+            uint rdataLo = rdataVa;
+            uint rdataHi = rdataVa + rdataSize;
+            int textEndScan = (int)(textPtr + textSize) - 7;
+            int textBaseF = (int)textPtr;
+            uint textDelta = textVa - textPtr;
+            for (int f = textBaseF; f <= textEndScan; f++)
+            {
                 byte b0 = origBytes[f];
                 if ((b0 == 0x48 || b0 == 0x4C) && origBytes[f + 1] == 0x8D && (origBytes[f + 2] & 0xC7) == 0x05)
                 {
-                    int disp = BitConverter.ToInt32(origBytes, (int)(f + 3));
-                    long target = (long)(textVa + i + 7) + disp;
-                    if (target >= rdataVa && target < (long)rdataVa + rdataSize)
+                    int disp = BitConverter.ToInt32(origBytes, f + 3);
+                    uint leaRva = (uint)f + textDelta;
+                    long target = (long)(leaRva + 7u) + disp;
+                    if (target >= rdataLo && target < rdataHi)
                     {
                         uint tr = (uint)target;
-                        List<uint> list;
-                        if (!leaMap.TryGetValue(tr, out list))
+                        if (wantedRvas.Contains(tr))
                         {
-                            list = new List<uint>();
-                            leaMap[tr] = list;
+                            List<uint> list;
+                            if (!leaMap.TryGetValue(tr, out list))
+                            {
+                                list = new List<uint>(2);
+                                leaMap[tr] = list;
+                            }
+                            list.Add(leaRva);
                         }
-                        list.Add(textVa + i);
                     }
                 }
             }
@@ -1991,24 +2208,11 @@ namespace EmberInstaller
                 return entry;
             };
 
-            // Work on a mutable copy (we resize once we know exact pool & trampoline sizes)
+            // Work on a mutable copy (resized once we know exact pool & trampoline sizes)
             byte[] work = (byte[])origBytes.Clone();
-            string rdataLatin = Encoding.GetEncoding(28591).GetString(work, (int)rdataPtr, (int)rdataSize);
             int textMin = (int)textPtr;
             int textMax = (int)(textPtr + textSize);
             int sites = 0;
-
-            Func<string, List<uint>> findRvas = delegate(string s)
-            {
-                var rvas = new List<uint>();
-                int pos = 0;
-                while ((pos = rdataLatin.IndexOf(s, pos, StringComparison.Ordinal)) >= 0)
-                {
-                    rvas.Add(rdataVa + (uint)pos);
-                    pos++;
-                }
-                return rvas;
-            };
 
             Action<uint, int, string> patchLeaAt = delegate(uint leaRva, int origLen, string zh)
             {
@@ -2197,74 +2401,6 @@ namespace EmberInstaller
             }
 
             // 4. Patch unique UI strings across Settings sidebar, Hero, General, Plugins, Themes, Catalog, Updater
-            var uiMap = new KeyValuePair<string, string>[]
-            {
-                new KeyValuePair<string, string>("Sunbird Settings", "Ember 設定"),
-                new KeyValuePair<string, string>("Reload All", "全部重載"),
-                new KeyValuePair<string, string>("DevTools", "開發者工具"),
-                new KeyValuePair<string, string>("Safe mode: plugins off", "安全模式：插件已停用"),
-                new KeyValuePair<string, string>("Search for a plugin...", "搜尋插件…"),
-                new KeyValuePair<string, string>("Nothing here", "沒有符合的項目"),
-
-                // General tab
-                new KeyValuePair<string, string>("Startup", "啟動設定"),
-                new KeyValuePair<string, string>("Staff Unlock", "解鎖官方內部設定"),
-                new KeyValuePair<string, string>("Unlock Discord staff-only settings, experiments, and internal developer menus.", "啟用 Discord 內部實驗功能與開發者選單。"),
-                new KeyValuePair<string, string>("Developer Mode", "開發者模式"),
-                new KeyValuePair<string, string>("Unlock unsupported options such as installing any Windows Discord build from manifests. You will not receive support while this is enabled.", "解鎖進階選項（例如安裝指定版本的 Discord 封裝）。啟用期間不提供支援。"),
-                new KeyValuePair<string, string>("Runtime Console & DevTools", "開發者主控台"),
-                new KeyValuePair<string, string>("Safe Mode", "安全模式"),
-                new KeyValuePair<string, string>("Restart Discord with every plugin off for one start, to find one that crashes or freezes it. Your plugin choices are kept.", "暫時停用全部插件並重開一次以排查問題，原有設定不會遺失。"),
-                new KeyValuePair<string, string>("Restart Without Plugins", "無插件重啟"),
-                new KeyValuePair<string, string>("Start Sunbird on login", "開機自動啟動"),
-                new KeyValuePair<string, string>("Open Discord with Sunbird when you sign in to your computer.", "登入 Windows 時自動啟動含插件的 Discord。"),
-                new KeyValuePair<string, string>("Start minimized on login", "開機時最小化啟動"),
-                new KeyValuePair<string, string>("Open Discord in the system tray when Sunbird starts at Windows sign-in.", "開機自動啟動時將 Discord 縮小至系統匣。"),
-                new KeyValuePair<string, string>("Auto-update Sunbird on launch", "啟動時自動檢查更新"),
-                new KeyValuePair<string, string>("Download the newest Sunbird loader each time the launcher starts Discord.", "啟動時自動檢查底層引擎更新。"),
-                new KeyValuePair<string, string>("Patch Health", "相容狀態"),
-
-                // Plugins tab
-                new KeyValuePair<string, string>("Show All", "顯示全部"),
-                new KeyValuePair<string, string>("Show Enabled", "只顯示已啟用"),
-                new KeyValuePair<string, string>("Show Disabled", "只顯示已停用"),
-                new KeyValuePair<string, string>("Enable All", "全部啟用"),
-                new KeyValuePair<string, string>("Disable All", "全部停用"),
-                new KeyValuePair<string, string>("Install from URL", "從網址安裝"),
-                new KeyValuePair<string, string>("Install from File", "從檔案安裝"),
-                new KeyValuePair<string, string>("Open Plugins Folder", "開啟插件資料夾"),
-                new KeyValuePair<string, string>("Import Plugin List", "匯入插件清單"),
-                new KeyValuePair<string, string>("Export Plugin List", "匯出插件清單"),
-                new KeyValuePair<string, string>("No plugins match the current filters.", "找不到符合篩選條件的插件。"),
-                new KeyValuePair<string, string>("Broken on this Discord build", "此 Discord 版本暫不支援"),
-
-                // Themes tab
-                new KeyValuePair<string, string>("One theme shows at a time. Turning it off brings back Discord's colors.", "同時僅套用一個主題，關閉開關即可恢復原版配色。"),
-                new KeyValuePair<string, string>("Open Themes Folder", "開啟主題資料夾"),
-                new KeyValuePair<string, string>("Import a .theme.css file or link, or put one in the themes folder.", "可匯入 .theme.css 主題檔，或直接放入主題資料夾。"),
-
-                // Catalog tab
-                new KeyValuePair<string, string>("Desktop Ready", "支援桌面版"),
-                new KeyValuePair<string, string>("Partial Desktop Support", "部分支援桌面版"),
-                new KeyValuePair<string, string>("Add Repository", "新增插件來源"),
-                new KeyValuePair<string, string>("Hide Installed", "隱藏已安裝"),
-                new KeyValuePair<string, string>("Fetching catalog...", "正在載入插件清單…"),
-                new KeyValuePair<string, string>("Could not reach catalog", "無法連線至插件商店"),
-                new KeyValuePair<string, string>("Plugin Repositories", "第三方插件來源"),
-
-                // Updater tab
-                new KeyValuePair<string, string>("Sunbird Updates", "引擎更新"),
-                new KeyValuePair<string, string>("Check for Updates", "檢查更新"),
-                new KeyValuePair<string, string>("Apply Updates", "套用更新"),
-                new KeyValuePair<string, string>("Restart Sunbird", "重新啟動"),
-                new KeyValuePair<string, string>("Checking for updates...", "正在檢查更新…"),
-                new KeyValuePair<string, string>("Prerelease Channel", "搶先測試版通道"),
-                new KeyValuePair<string, string>("Restart Needed", "需要重新啟動"),
-                new KeyValuePair<string, string>("Sunbird Discord Server", "底層引擎官方群組"),
-                new KeyValuePair<string, string>("Get help, report bugs, and follow new releases.", "回報相容問題與追蹤底層引擎更新。"),
-                new KeyValuePair<string, string>("Join Server", "加入伺服器")
-            };
-
             foreach (var kv in uiMap)
             {
                 foreach (uint r in findRvas(kv.Key))
@@ -2426,30 +2562,62 @@ namespace EmberInstaller
                     { "ember-helper", "Ember 實用工具", "伺服器資訊（/serverinfo）、訊息複製純文字與快捷指令（/ember）" }
                 };
 
-                int count = pluginZh.GetLength(0);
+                // Build O(1) length-bucketed lookup table (32 buckets * 4B = 128B directory + sorted 20B entries)
+                int rawCount = pluginZh.GetLength(0);
+                var sorted = new List<string[]>(rawCount);
+                for (int i = 0; i < rawCount; i++)
+                {
+                    string k = pluginZh[i, 0];
+                    if (k.Length > 0 && k.Length < 32)
+                    {
+                        sorted.Add(new[] { k, pluginZh[i, 1], pluginZh[i, 2] });
+                    }
+                }
+                sorted.Sort(delegate(string[] a, string[] b)
+                {
+                    int c = a[0].Length.CompareTo(b[0].Length);
+                    return c != 0 ? c : string.CompareOrdinal(a[0], b[0]);
+                });
+
+                int count = sorted.Count;
+                ushort[] bucketStart = new ushort[32];
+                ushort[] bucketCount = new ushort[32];
+                for (int i = 0; i < count; i++)
+                {
+                    int kl = sorted[i][0].Length;
+                    if (bucketCount[kl] == 0) bucketStart[kl] = (ushort)i;
+                    bucketCount[kl]++;
+                }
+
                 while ((pool.Count & 3) != 0) pool.Add(0);
                 int tablePoolStart = pool.Count;
                 uint tableRva = emberVa + (uint)tablePoolStart;
 
-                // Reserve header (4B count) + count * 24B entries
-                int tableHeaderBytes = 4 + count * 24;
+                // Reserve 128B bucket directory + count * 20B packed entries
+                int tableHeaderBytes = 128 + count * 20;
                 for (int i = 0; i < tableHeaderBytes; i++) pool.Add(0);
-                byte[] cntBytes = BitConverter.GetBytes((uint)count);
-                for (int i = 0; i < 4; i++) pool[tablePoolStart + i] = cntBytes[i];
+                for (int b = 0; b < 32; b++)
+                {
+                    int off = tablePoolStart + b * 4;
+                    pool[off + 0] = (byte)(bucketStart[b] & 0xFF);
+                    pool[off + 1] = (byte)((bucketStart[b] >> 8) & 0xFF);
+                    pool[off + 2] = (byte)(bucketCount[b] & 0xFF);
+                    pool[off + 3] = (byte)((bucketCount[b] >> 8) & 0xFF);
+                }
 
                 for (int i = 0; i < count; i++)
                 {
-                    var kEntry = addStr(pluginZh[i, 0]);
-                    var tEntry = addStr(pluginZh[i, 1]);
-                    var dEntry = addStr(pluginZh[i, 2]);
-                    int eOff = tablePoolStart + 4 + i * 24;
+                    var kEntry = addStr(sorted[i][0]);
+                    var tEntry = addStr(sorted[i][1]);
+                    var dEntry = addStr(sorted[i][2]);
+                    int eOff = tablePoolStart + 128 + i * 20;
                     uint[] fields = new uint[]
                     {
-                        kEntry.Key - tableRva, (uint)kEntry.Value,
+                        kEntry.Key - tableRva,
                         tEntry.Key - tableRva, (uint)tEntry.Value,
                         dEntry.Key - tableRva, (uint)dEntry.Value
                     };
-                    for (int f = 0; f < 6; f++)
+                    for (int f = 0; f < 5; f++)
                     {
                         byte[] fb = BitConverter.GetBytes(fields[f]);
                         for (int b = 0; b < 4; b++) pool[eOff + f * 4 + b] = fb[b];
@@ -2459,75 +2627,75 @@ namespace EmberInstaller
                 // Compute `.emberx` VA right after `.ember`
                 uint emberxVa = AlignUpU32(emberVa + (uint)pool.Count, secAlign);
 
-                // Assemble PIC x86-64 trampoline for card_text(sret=rcx, b=rdx, name=r8/r9, desc=[rsp+0x28]/[rsp+0x30])
+                // Assemble O(1) length-bucketed PIC x86-64 trampoline for
+                // card_text(sret=rcx, b=rdx, name=r8/r9, desc=[rsp+0x28]/[rsp+0x30])
                 var code = new List<byte>(128);
-                code.Add(0x53); // push rbx
-                code.Add(0x56); // push rsi
-                code.Add(0x57); // push rdi
-                // lea r10, [rip + tableRva]
+                code.AddRange(new byte[] { 0x49, 0x83, 0xF9, 0x20 });             // cmp r9, 32
+                int jaeDirectPatch = code.Count + 1;
+                code.AddRange(new byte[] { 0x73, 0x00 });                         // jae .direct_tail (zero push/pop!)
                 int leaDispPos = code.Count + 3;
-                code.AddRange(new byte[] { 0x4C, 0x8D, 0x15, 0, 0, 0, 0 });
+                code.AddRange(new byte[] { 0x4C, 0x8D, 0x15, 0, 0, 0, 0 });       // lea r10, [rip + tableRva]
                 int tableDisp = (int)((long)tableRva - (long)(emberxVa + (uint)code.Count));
                 byte[] tdB = BitConverter.GetBytes(tableDisp);
                 for (int i = 0; i < 4; i++) code[leaDispPos + i] = tdB[i];
 
-                code.AddRange(new byte[] { 0x41, 0x8B, 0x02 });       // mov eax, [r10]
-                code.AddRange(new byte[] { 0x85, 0xC0 });             // test eax, eax
-                int jzDonePatch = code.Count + 1;
-                code.AddRange(new byte[] { 0x74, 0x00 });             // jz .done
-                code.AddRange(new byte[] { 0x4D, 0x8D, 0x5A, 0x04 }); // lea r11, [r10 + 4]
+                code.AddRange(new byte[] { 0x43, 0x0F, 0xB7, 0x44, 0x8A, 0x02 }); // movzx eax, word [r10 + r9*4 + 2] (count)
+                code.AddRange(new byte[] { 0x85, 0xC0 });                         // test eax, eax
+                int jzDirectPatch = code.Count + 1;
+                code.AddRange(new byte[] { 0x74, 0x00 });                         // jz .direct_tail (zero push/pop!)
+
+                code.Add(0x53); // push rbx
+                code.Add(0x56); // push rsi
+                code.Add(0x57); // push rdi
+                code.AddRange(new byte[] { 0x47, 0x0F, 0xB7, 0x1C, 0x8A });       // movzx r11d, word [r10 + r9*4] (startIdx)
+                code.AddRange(new byte[] { 0x4F, 0x8D, 0x1C, 0x9B });             // lea r11, [r11 + r11*4]        (*5)
+                code.AddRange(new byte[] { 0x4F, 0x8D, 0x9C, 0x9A, 0x80, 0, 0, 0 }); // lea r11, [r10 + r11*4 + 128] (*20 + 128)
 
                 int lblLoop = code.Count;
-                code.AddRange(new byte[] { 0x41, 0x8B, 0x73, 0x04 }); // mov esi, [r11 + 4] (keyLen)
-                code.AddRange(new byte[] { 0x4C, 0x39, 0xCE });       // cmp rsi, r9
-                int jneNext1Patch = code.Count + 1;
-                code.AddRange(new byte[] { 0x75, 0x00 });             // jne .next
-                code.AddRange(new byte[] { 0x41, 0x8B, 0x3B });       // mov edi, [r11] (keyOff)
-                code.AddRange(new byte[] { 0x4C, 0x01, 0xD7 });       // add rdi, r10
-                code.AddRange(new byte[] { 0x48, 0x85, 0xF6 });       // test rsi, rsi
-                int jzFoundPatch = code.Count + 1;
-                code.AddRange(new byte[] { 0x74, 0x00 });             // jz .found
+                code.AddRange(new byte[] { 0x41, 0x8B, 0x3B });                   // mov edi, [r11] (keyOff)
+                code.AddRange(new byte[] { 0x4C, 0x01, 0xD7 });                   // add rdi, r10
+                code.AddRange(new byte[] { 0x4C, 0x89, 0xCE });                   // mov rsi, r9    (keyLen > 0)
 
                 int lblCmp = code.Count;
-                code.AddRange(new byte[] { 0x48, 0xFF, 0xCE });       // dec rsi
-                code.AddRange(new byte[] { 0x41, 0x8A, 0x1C, 0x30 }); // mov bl, [r8 + rsi]
-                code.AddRange(new byte[] { 0x3A, 0x1C, 0x37 });       // cmp bl, [rdi + rsi]
-                int jneNext2Patch = code.Count + 1;
-                code.AddRange(new byte[] { 0x75, 0x00 });             // jne .next
-                code.AddRange(new byte[] { 0x48, 0x85, 0xF6 });       // test rsi, rsi
+                code.AddRange(new byte[] { 0x48, 0xFF, 0xCE });                   // dec rsi
+                code.AddRange(new byte[] { 0x41, 0x8A, 0x1C, 0x30 });             // mov bl, [r8 + rsi]
+                code.AddRange(new byte[] { 0x3A, 0x1C, 0x37 });                   // cmp bl, [rdi + rsi]
+                int jneNextPatch = code.Count + 1;
+                code.AddRange(new byte[] { 0x75, 0x00 });                         // jne .next
+                code.AddRange(new byte[] { 0x48, 0x85, 0xF6 });                   // test rsi, rsi
                 int jnzCmpRel = lblCmp - (code.Count + 2);
-                code.AddRange(new byte[] { 0x75, (byte)(sbyte)jnzCmpRel }); // jnz .cmp
+                code.AddRange(new byte[] { 0x75, (byte)(sbyte)jnzCmpRel });       // jnz .cmp
 
-                int lblFound = code.Count;
-                code[jzFoundPatch] = (byte)(sbyte)(lblFound - (jzFoundPatch + 1));
-                code.AddRange(new byte[] { 0x45, 0x8B, 0x43, 0x08 });       // mov r8d, [r11 + 8]  (titleOff)
-                code.AddRange(new byte[] { 0x4D, 0x01, 0xD0 });             // add r8, r10         (titlePtr)
-                code.AddRange(new byte[] { 0x45, 0x8B, 0x4B, 0x0C });       // mov r9d, [r11 + 12] (titleLen)
-                code.AddRange(new byte[] { 0x41, 0x8B, 0x43, 0x10 });       // mov eax, [r11 + 16] (descOff)
-                code.AddRange(new byte[] { 0x4C, 0x01, 0xD0 });             // add rax, r10        (descPtr)
-                code.AddRange(new byte[] { 0x45, 0x8B, 0x5B, 0x14 });       // mov r11d, [r11 + 20](descLen)
-                code.AddRange(new byte[] { 0x5F, 0x5E, 0x5B });             // pop rdi; pop rsi; pop rbx
-                code.AddRange(new byte[] { 0x48, 0x89, 0x44, 0x24, 0x28 }); // mov [rsp + 0x28], rax
-                code.AddRange(new byte[] { 0x4C, 0x89, 0x5C, 0x24, 0x30 }); // mov [rsp + 0x30], r11
+                // Found!
+                code.AddRange(new byte[] { 0x45, 0x8B, 0x43, 0x04 });             // mov r8d, [r11 + 4]  (titleOff)
+                code.AddRange(new byte[] { 0x4D, 0x01, 0xD0 });                   // add r8, r10         (titlePtr)
+                code.AddRange(new byte[] { 0x45, 0x8B, 0x4B, 0x08 });             // mov r9d, [r11 + 8]  (titleLen)
+                code.AddRange(new byte[] { 0x41, 0x8B, 0x43, 0x0C });             // mov eax, [r11 + 12] (descOff)
+                code.AddRange(new byte[] { 0x4C, 0x01, 0xD0 });                   // add rax, r10        (descPtr)
+                code.AddRange(new byte[] { 0x45, 0x8B, 0x5B, 0x10 });             // mov r11d, [r11 + 16](descLen)
+                code.AddRange(new byte[] { 0x5F, 0x5E, 0x5B });                   // pop rdi; pop rsi; pop rbx
+                code.AddRange(new byte[] { 0x48, 0x89, 0x44, 0x24, 0x28 });       // mov [rsp + 0x28], rax
+                code.AddRange(new byte[] { 0x4C, 0x89, 0x5C, 0x24, 0x30 });       // mov [rsp + 0x30], r11
                 int jmp1Pos = code.Count + 1;
-                code.AddRange(new byte[] { 0xE9, 0, 0, 0, 0 });             // jmp card_text
+                code.AddRange(new byte[] { 0xE9, 0, 0, 0, 0 });                   // jmp card_text
                 int jmp1Rel = (int)((long)cardTextTarget - (long)(emberxVa + (uint)code.Count));
                 byte[] j1B = BitConverter.GetBytes(jmp1Rel);
                 for (int i = 0; i < 4; i++) code[jmp1Pos + i] = j1B[i];
 
                 int lblNext = code.Count;
-                code[jneNext1Patch] = (byte)(sbyte)(lblNext - (jneNext1Patch + 1));
-                code[jneNext2Patch] = (byte)(sbyte)(lblNext - (jneNext2Patch + 1));
-                code.AddRange(new byte[] { 0x49, 0x83, 0xC3, 0x18 });       // add r11, 24
-                code.AddRange(new byte[] { 0xFF, 0xC8 });                   // dec eax
+                code[jneNextPatch] = (byte)(sbyte)(lblNext - (jneNextPatch + 1));
+                code.AddRange(new byte[] { 0x49, 0x83, 0xC3, 0x14 });             // add r11, 20
+                code.AddRange(new byte[] { 0xFF, 0xC8 });                         // dec eax
                 int jnzLoopRel = lblLoop - (code.Count + 2);
-                code.AddRange(new byte[] { 0x75, (byte)(sbyte)jnzLoopRel }); // jnz .loop
+                code.AddRange(new byte[] { 0x75, (byte)(sbyte)jnzLoopRel });      // jnz .loop
 
-                int lblDone = code.Count;
-                code[jzDonePatch] = (byte)(sbyte)(lblDone - (jzDonePatch + 1));
-                code.AddRange(new byte[] { 0x5F, 0x5E, 0x5B });             // pop rdi; pop rsi; pop rbx
+                code.AddRange(new byte[] { 0x5F, 0x5E, 0x5B });                   // pop rdi; pop rsi; pop rbx
+
+                int lblDirectTail = code.Count;
+                code[jaeDirectPatch] = (byte)(sbyte)(lblDirectTail - (jaeDirectPatch + 1));
+                code[jzDirectPatch] = (byte)(sbyte)(lblDirectTail - (jzDirectPatch + 1));
                 int jmp2Pos = code.Count + 1;
-                code.AddRange(new byte[] { 0xE9, 0, 0, 0, 0 });             // jmp card_text
+                code.AddRange(new byte[] { 0xE9, 0, 0, 0, 0 });                   // jmp card_text
                 int jmp2Rel = (int)((long)cardTextTarget - (long)(emberxVa + (uint)code.Count));
                 byte[] j2B = BitConverter.GetBytes(jmp2Rel);
                 for (int i = 0; i < 4; i++) code[jmp2Pos + i] = j2B[i];
@@ -2822,7 +2990,7 @@ namespace EmberInstaller
             string dllDest = Path.Combine(install.AppDir, "phoenix.dll");
             string dllOrig = Path.Combine(install.AppDir, "phoenix.dll.orig");
             string stampPath = Path.Combine(install.AppDir, "phxcord-version.txt");
-            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh2" : "en1");
+            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh3" : "en1");
             bool needDll = repair || !File.Exists(dllDest) ||
                 !File.Exists(stampPath) ||
                 !string.Equals(File.ReadAllText(stampPath).Trim(), desiredStamp, StringComparison.Ordinal);
@@ -2830,7 +2998,7 @@ namespace EmberInstaller
             if (needDll)
             {
                 byte[] dllBytes = null;
-                // Reuse existing verified pristine phoenix.dll already on disk if version/CRC matches (avoids re-downloading 38 MB!)
+                // Reuse existing verified pristine phoenix.dll already on disk via streaming CRC32 (avoids loading 40 MB per miss!)
                 string[] reusePaths = new[] { dllOrig, dllDest, Path.Combine(SunbirdBinDir, "phoenix.dll") };
                 if (!repair && expectedLoaderCrc.HasValue)
                 {
@@ -2839,10 +3007,10 @@ namespace EmberInstaller
                         if (!File.Exists(candPath)) continue;
                         try
                         {
+                            if (Crc32.ComputeFile(candPath) != expectedLoaderCrc.Value) continue;
                             byte[] candidate = File.ReadAllBytes(candPath);
                             if (candidate.Length > 2 && candidate[0] == (byte)'M' && candidate[1] == (byte)'Z' &&
-                                ContainsAscii(candidate, "phoenix-version:") &&
-                                Crc32.Compute(candidate) == expectedLoaderCrc.Value)
+                                ContainsAscii(candidate, "phoenix-version:"))
                             {
                                 dllBytes = candidate;
                                 break;
@@ -2943,48 +3111,61 @@ namespace EmberInstaller
             {
                 report(45, zh ? "正在取得官方插件清單…" : "Fetching official plugin catalog...");
                 var registry = FetchRegistry(loaderVersion);
+                int doneCount = 0;
+                var tasks = new List<Task>(toInstallWasm.Count);
 
-                for (int i = 0; i < toInstallWasm.Count; i++)
+                foreach (var item in toInstallWasm)
                 {
-                    var p = toInstallWasm[i];
-                    int pct = 48 + (int)((i + 1) * 32.0 / toInstallWasm.Count);
-                    string label = zh ? p.zh : p.en;
-                    report(pct, zh
-                        ? string.Format("正在安裝插件 ({0}/{1})：{2}", i + 1, toInstallWasm.Count, label)
-                        : string.Format("Installing plugin ({0}/{1}): {2}", i + 1, toInstallWasm.Count, label));
-
-                    string destWasm = Path.Combine(pluginsDir, p.name + ".wasm");
-                    if (string.Equals(p.source, "registry", StringComparison.OrdinalIgnoreCase))
+                    var p = item;
+                    tasks.Add(Task.Run(delegate
                     {
-                        RegistryEntry entry;
-                        if (!registry.TryGetValue(p.name, out entry)) continue;
-                        if (!repair && File.Exists(destWasm) &&
-                            string.Equals(Sha256Hex(File.ReadAllBytes(destWasm)), entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                        string destWasm = Path.Combine(pluginsDir, p.name + ".wasm");
+                        if (string.Equals(p.source, "registry", StringComparison.OrdinalIgnoreCase))
                         {
-                            continue;
+                            RegistryEntry entry;
+                            if (!registry.TryGetValue(p.name, out entry)) return;
+                            if (!repair && File.Exists(destWasm) &&
+                                string.Equals(Sha256Hex(File.ReadAllBytes(destWasm)), entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                            {
+                                return;
+                            }
+                            byte[] bytes = DownloadBytes(entry.Url, 45000);
+                            if (!string.Equals(Sha256Hex(bytes), entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                            {
+                                throw new InvalidDataException("Plugin hash mismatch: " + p.name);
+                            }
+                            ReplaceFileSafe(destWasm, bytes);
                         }
-                        byte[] bytes = DownloadBytes(entry.Url, 45000);
-                        if (!string.Equals(Sha256Hex(bytes), entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                        else
                         {
-                            throw new InvalidDataException("Plugin hash mismatch: " + p.name);
+                            uint? expectedCrc = ReadUint(wasmCrcs, p.name);
+                            if (!repair && File.Exists(destWasm) && expectedCrc.HasValue &&
+                                Crc32.ComputeFile(destWasm) == expectedCrc.Value)
+                            {
+                                return;
+                            }
+                            byte[] bytes = DownloadBytes(channelBase + "/plugins/" + p.name + ".wasm", 45000);
+                            if (expectedCrc.HasValue && Crc32.Compute(bytes) != expectedCrc.Value)
+                            {
+                                throw new InvalidDataException("Plugin integrity check failed: " + p.name);
+                            }
+                            ReplaceFileSafe(destWasm, bytes);
                         }
-                        ReplaceFileSafe(destWasm, bytes);
-                    }
-                    else
-                    {
-                        uint? expectedCrc = ReadUint(wasmCrcs, p.name);
-                        if (!repair && File.Exists(destWasm) && expectedCrc.HasValue &&
-                            Crc32.Compute(File.ReadAllBytes(destWasm)) == expectedCrc.Value)
-                        {
-                            continue;
-                        }
-                        byte[] bytes = DownloadBytes(channelBase + "/plugins/" + p.name + ".wasm", 45000);
-                        if (expectedCrc.HasValue && Crc32.Compute(bytes) != expectedCrc.Value)
-                        {
-                            throw new InvalidDataException("Plugin integrity check failed: " + p.name);
-                        }
-                        ReplaceFileSafe(destWasm, bytes);
-                    }
+                        int finished = Interlocked.Increment(ref doneCount);
+                        int pct = 48 + (int)(finished * 32.0 / toInstallWasm.Count);
+                        string label = zh ? p.zh : p.en;
+                        report(pct, zh
+                            ? string.Format("已完成 ({0}/{1})：{2}", finished, toInstallWasm.Count, label)
+                            : string.Format("Installed ({0}/{1}): {2}", finished, toInstallWasm.Count, label));
+                    }));
+                }
+                try
+                {
+                    Task.WaitAll(tasks.ToArray());
+                }
+                catch (AggregateException aex)
+                {
+                    throw aex.Flatten().InnerException ?? aex;
                 }
             }
 
@@ -4035,6 +4216,7 @@ namespace EmberInstaller
         private RoundedButton _btnLaunch;
         private LinkLabel _lnkOpenFolder;
         private Label _lblFooterTip;
+        private string _previewCacheKey;
 
         public InstallerForm() : this(UiLang.ZhTW) { }
 
@@ -4545,25 +4727,49 @@ namespace EmberInstaller
 
         private void LoadPreviewImage(string path)
         {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                _previewCacheKey = null;
+                if (_previewImage != null)
+                {
+                    _previewBox.Thumbnail = null;
+                    try { _previewImage.Dispose(); } catch { }
+                    _previewImage = null;
+                }
+                _previewBox.Invalidate();
+                return;
+            }
+            string cacheKey = path + "|" + File.GetLastWriteTimeUtc(path).Ticks;
+            if (string.Equals(_previewCacheKey, cacheKey, StringComparison.Ordinal) && _previewImage != null)
+            {
+                return;
+            }
             if (_previewImage != null)
             {
                 _previewBox.Thumbnail = null;
                 try { _previewImage.Dispose(); } catch { }
                 _previewImage = null;
             }
-            if (!string.IsNullOrEmpty(path) && File.Exists(path))
+            try
             {
-                try
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (var img = Image.FromStream(fs, false, false))
                 {
-                    byte[] bytes = File.ReadAllBytes(path);
-                    using (var ms = new MemoryStream(bytes))
-                    using (var img = Image.FromStream(ms))
+                    var thumb = new Bitmap(252, 152);
+                    using (var g = Graphics.FromImage(thumb))
                     {
-                        _previewImage = new Bitmap(img, new Size(252, 152));
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.SmoothingMode = SmoothingMode.HighQuality;
+                        g.DrawImage(img, 0, 0, 252, 152);
                     }
-                    _previewBox.Thumbnail = _previewImage;
+                    _previewImage = thumb;
                 }
-                catch { }
+                _previewCacheKey = cacheKey;
+                _previewBox.Thumbnail = _previewImage;
+            }
+            catch
+            {
+                _previewCacheKey = null;
             }
             _previewBox.Invalidate();
         }

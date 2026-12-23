@@ -228,12 +228,25 @@ const studio = {
   hasPanel: false,
   hasAccent: false,
   activeId: "",
+  cachedThemes: [],
+  cachedParamMap: Object.create(null),
+  lastAppliedAccent: "",
+  lastAppliedNum: Object.create(null),
+  lastCommitMs: 0,
+  pendingAccent: null,
+  pendingNums: Object.create(null),
+  flushQueued: false,
   panel: null,
 };
 
 function syncFromActiveTheme() {
-  const active = getActiveTheme();
+  const list = (phoenix.themes && phoenix.themes.list) ? (phoenix.themes.list() || []) : [];
+  studio.cachedThemes = Array.isArray(list) ? list : [];
+  const active = studio.cachedThemes.find((t) => t && t.active) || null;
   studio.activeId = active ? String(active.id) : "";
+  studio.cachedParamMap = Object.create(null);
+  studio.lastAppliedAccent = "";
+  studio.lastAppliedNum = Object.create(null);
   studio.hasDim = false;
   studio.hasPanel = false;
   studio.hasAccent = false;
@@ -242,40 +255,92 @@ function syncFromActiveTheme() {
   if (!active) return;
 
   const params = getThemeParams(active.id);
-  const pAccent = findParam(params, "accent");
+  for (let i = 0; i < params.length; i++) {
+    if (params[i] && params[i].name) {
+      studio.cachedParamMap[params[i].name] = params[i];
+    }
+  }
+  const pAccent = studio.cachedParamMap.accent;
   if (pAccent && typeof pAccent.value === "string") {
     studio.hasAccent = true;
     studio.hex = pAccent.value.toLowerCase();
+    studio.lastAppliedAccent = studio.hex;
     const rgb = hexToRgb(studio.hex);
     const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
     studio.h = hsl.h;
     studio.s = hsl.s;
     studio.l = clamp(hsl.l, 25, 85);
   }
-  const pDim = findParam(params, "dim");
+  const pDim = studio.cachedParamMap.dim;
   if (pDim && typeof pDim.value === "number") {
     studio.hasDim = true;
     studio.dimPct = Math.round(clamp(pDim.value * 100, 10, 85));
+    studio.lastAppliedNum.dim = Number((studio.dimPct / 100).toFixed(2));
   }
-  const pPanel = findParam(params, "panel");
+  const pPanel = studio.cachedParamMap.panel;
   if (pPanel && typeof pPanel.value === "number") {
     studio.hasPanel = true;
     studio.panelPct = Math.round(clamp(pPanel.value * 100, 0, 85));
+    studio.lastAppliedNum.panel = Number((studio.panelPct / 100).toFixed(2));
   }
-  const pGlow = findParam(params, "glow");
+  const pGlow = studio.cachedParamMap.glow;
   if (pGlow && typeof pGlow.value === "number") {
     studio.hasGlow = true;
     studio.glowPct = Math.round(clamp(pGlow.value * 100, 0, 30));
+    studio.lastAppliedNum.glow = Number((studio.glowPct / 100).toFixed(2));
   }
-  const pTint = findParam(params, "tint");
+  const pTint = studio.cachedParamMap.tint;
   if (pTint && typeof pTint.value === "number") {
     studio.hasTint = true;
     studio.tintPct = Math.round(clamp(pTint.value * 100, 0, 35));
+    studio.lastAppliedNum.tint = Number((studio.tintPct / 100).toFixed(2));
   }
 }
 
-function applyAccentColor(hex, showToast) {
+function flushPendingSlides() {
+  const hex = studio.pendingAccent;
+  studio.pendingAccent = null;
+  const nums = studio.pendingNums;
+  studio.pendingNums = Object.create(null);
+  let changed = false;
+  if (hex) {
+    applyAccentColor(hex, false, true);
+    changed = true;
+  }
+  for (const k in nums) {
+    applyNumericParam(k, nums[k], true, true);
+    changed = true;
+  }
+  studio.lastCommitMs = Date.now();
+  if (changed) refreshPanelFull();
+}
+
+function scheduleSlideCommit() {
+  const now = Date.now();
+  if (now - studio.lastCommitMs >= 40) {
+    flushPendingSlides();
+    return;
+  }
+  if (studio.flushQueued) return;
+  studio.flushQueued = true;
+  if (phoenix.sleep) {
+    phoenix.sleep(45).then(() => {
+      studio.flushQueued = false;
+      flushPendingSlides();
+    }, () => {
+      studio.flushQueued = false;
+    });
+  } else {
+    studio.flushQueued = false;
+    flushPendingSlides();
+  }
+}
+
+function applyAccentColor(hex, showToast, useCache) {
   const clean = String(hex || "#f97316").toLowerCase();
+  if (useCache && clean === studio.lastAppliedAccent && studio.activeId) {
+    return;
+  }
   studio.hex = clean;
   const rgb = hexToRgb(clean);
   const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
@@ -283,12 +348,13 @@ function applyAccentColor(hex, showToast) {
   studio.s = hsl.s;
   studio.l = clamp(hsl.l, 25, 85);
 
-  const active = getActiveTheme();
-  if (active) {
-    const params = getThemeParams(active.id);
-    if (findParam(params, "accent")) {
+  const activeId = useCache ? studio.activeId : ((getActiveTheme() || {}).id || "");
+  if (activeId) {
+    const hasAcc = useCache ? studio.hasAccent : Boolean(findParam(getThemeParams(activeId), "accent"));
+    if (hasAcc) {
       try {
-        phoenix.themes.setParam(active.id, "accent", clean);
+        phoenix.themes.setParam(activeId, "accent", clean);
+        studio.lastAppliedAccent = clean;
       } catch (err) {
         if (phoenix.log && phoenix.log.warn) phoenix.log.warn("setParam accent failed: " + String(err));
       }
@@ -320,6 +386,7 @@ function applyAccentColor(hex, showToast) {
       "}\n";
     try {
       phoenix.themes.setCss(css);
+      studio.lastAppliedAccent = clean;
     } catch (err) {
       if (phoenix.log && phoenix.log.warn) phoenix.log.warn("setCss failed: " + String(err));
     }
@@ -331,16 +398,21 @@ function applyAccentColor(hex, showToast) {
   }
 }
 
-function applyNumericParam(name, value, quiet) {
-  const active = getActiveTheme();
-  if (!active) {
+function applyNumericParam(name, value, quiet, useCache) {
+  const numVal = Number(value.toFixed(2));
+  if (useCache && studio.lastAppliedNum[name] === numVal) {
+    return;
+  }
+  const activeId = useCache ? studio.activeId : ((getActiveTheme() || {}).id || "");
+  if (!activeId) {
     if (!quiet) phoenix.ui.toast(T.toastNoTheme);
     return;
   }
-  const params = getThemeParams(active.id);
-  if (!findParam(params, name)) return;
+  const hasParam = useCache ? Boolean(studio.cachedParamMap[name]) : Boolean(findParam(getThemeParams(activeId), name));
+  if (!hasParam) return;
   try {
-    phoenix.themes.setParam(active.id, name, Number(value.toFixed(2)));
+    phoenix.themes.setParam(activeId, name, numVal);
+    studio.lastAppliedNum[name] = numVal;
   } catch (err) {
     if (phoenix.log && phoenix.log.warn) phoenix.log.warn(`setParam ${name} failed: ` + String(err));
   }
@@ -366,7 +438,7 @@ function refreshPanelHeader() {
 
 function buildPanelSections() {
   const sections = [];
-  const themes = (phoenix.themes && phoenix.themes.list && phoenix.themes.list()) || [];
+  const themes = studio.cachedThemes || [];
   const themeOptions = [{ value: "__none__", label: T.optNone }];
   for (let i = 0; i < themes.length; i++) {
     const item = themes[i];
@@ -432,9 +504,11 @@ function buildPanelSections() {
     value: studio.h,
     readout: `${studio.h}°`,
     onSlide(val) {
-      studio.h = Math.round(val);
-      applyAccentColor(hslToHex(studio.h, studio.s, studio.l), false);
-      refreshPanelFull();
+      const next = Math.round(val);
+      if (next === studio.h) return;
+      studio.h = next;
+      studio.pendingAccent = hslToHex(studio.h, studio.s, studio.l);
+      scheduleSlideCommit();
     },
   });
   sections.push({
@@ -446,9 +520,11 @@ function buildPanelSections() {
     value: studio.s,
     readout: `${studio.s}%`,
     onSlide(val) {
-      studio.s = Math.round(val);
-      applyAccentColor(hslToHex(studio.h, studio.s, studio.l), false);
-      refreshPanelFull();
+      const next = Math.round(val);
+      if (next === studio.s) return;
+      studio.s = next;
+      studio.pendingAccent = hslToHex(studio.h, studio.s, studio.l);
+      scheduleSlideCommit();
     },
   });
   sections.push({
@@ -460,9 +536,11 @@ function buildPanelSections() {
     value: studio.l,
     readout: `${studio.l}%`,
     onSlide(val) {
-      studio.l = Math.round(val);
-      applyAccentColor(hslToHex(studio.h, studio.s, studio.l), false);
-      refreshPanelFull();
+      const next = Math.round(val);
+      if (next === studio.l) return;
+      studio.l = next;
+      studio.pendingAccent = hslToHex(studio.h, studio.s, studio.l);
+      scheduleSlideCommit();
     },
   });
 
@@ -476,9 +554,11 @@ function buildPanelSections() {
       value: studio.dimPct,
       readout: `${studio.dimPct}%`,
       onSlide(val) {
-        studio.dimPct = Math.round(val);
-        applyNumericParam("dim", studio.dimPct / 100, true);
-        refreshPanelFull();
+        const next = Math.round(val);
+        if (next === studio.dimPct) return;
+        studio.dimPct = next;
+        studio.pendingNums.dim = studio.dimPct / 100;
+        scheduleSlideCommit();
       },
     });
   }
@@ -492,9 +572,11 @@ function buildPanelSections() {
       value: studio.panelPct,
       readout: `${studio.panelPct}%`,
       onSlide(val) {
-        studio.panelPct = Math.round(val);
-        applyNumericParam("panel", studio.panelPct / 100, true);
-        refreshPanelFull();
+        const next = Math.round(val);
+        if (next === studio.panelPct) return;
+        studio.panelPct = next;
+        studio.pendingNums.panel = studio.panelPct / 100;
+        scheduleSlideCommit();
       },
     });
   }
@@ -508,9 +590,11 @@ function buildPanelSections() {
       value: studio.glowPct,
       readout: `${studio.glowPct}%`,
       onSlide(val) {
-        studio.glowPct = Math.round(val);
-        applyNumericParam("glow", studio.glowPct / 100, true);
-        refreshPanelFull();
+        const next = Math.round(val);
+        if (next === studio.glowPct) return;
+        studio.glowPct = next;
+        studio.pendingNums.glow = studio.glowPct / 100;
+        scheduleSlideCommit();
       },
     });
   }
@@ -524,9 +608,11 @@ function buildPanelSections() {
       value: studio.tintPct,
       readout: `${studio.tintPct}%`,
       onSlide(val) {
-        studio.tintPct = Math.round(val);
-        applyNumericParam("tint", studio.tintPct / 100, true);
-        refreshPanelFull();
+        const next = Math.round(val);
+        if (next === studio.tintPct) return;
+        studio.tintPct = next;
+        studio.pendingNums.tint = studio.tintPct / 100;
+        scheduleSlideCommit();
       },
     });
   }
