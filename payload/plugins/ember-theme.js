@@ -1,18 +1,29 @@
-// @description {{DESC:Ember 背景與外觀：調色盤、背景暗度與頻道/介面框體調整（/bg）|Ember Appearance: color palette, dimness, and channel/UI box opacity (/bg)}}
-// @version 2.2.0
+// @description {{DESC:Ember 內建背景與外觀：在 Discord 內直接選背景圖、調色盤、背景暗度與頻道框體（/bg、/wallpaper）|Ember Appearance: in-Discord wallpaper picker, color palette, dimness & UI box opacity (/bg, /wallpaper)}}
+// @version 2.3.0
 // @author Ember
+// @permissions native
 
 const EMBER_LANG = "{{LANG}}";
 const IS_EN = EMBER_LANG === "en";
+
+const WALLPAPER_DLL_URL =
+  "https://github.com/webo9804/Ember/releases/download/v2.3.0/ember-wallpaper-windows-x86_64.dll";
+const WALLPAPER_DLL_SHA256 =
+  "9686e207ca2db7e25138301acb5efd20f816a82eb01c0ec912b9141a9138584b";
+
+const STORAGE_LOOK_KEY = "noWallpaperLook";
 
 const T = IS_EN
   ? {
       panelTitle: "Ember Appearance",
       badgePrefix: "Color ",
       headerBtnLabel: "Ember Appearance",
-      secThemeTitle: "Background",
+      btnPickWallpaper: "Pick Image / Import Theme...",
+      btnPicking: "Waiting for file dialog...",
+      secThemeTitle: "Active Background",
       optNone: "Default Discord",
       secPaletteTitle: "Color Palette",
+      hexFieldTitle: "Custom Hex Color (#RRGGBB)",
       hueLabel: "Hue",
       satLabel: "Saturation",
       litLabel: "Lightness",
@@ -24,21 +35,33 @@ const T = IS_EN
       btnClear: "Clear",
       btnFolder: "Themes Folder",
       toastAppliedColor: "Color: ",
-      toastCleared: "Background cleared.",
+      toastCleared: "Restored default appearance.",
       toastReset: "Reset to defaults.",
-      toastNoTheme: "Select a background theme first.",
+      toastNoTheme: "Pick a background image first.",
       toastThemeOn: "Theme: ",
-      cmdDesc: "Open Ember Appearance panel",
-      setOpenTitle: "Open Appearance Panel",
-      setOpenDesc: "Adjust colors, dimness, and channel/UI boxes live",
+      toastWallpaperApplied: "Background updated: ",
+      toastNativeNeeded:
+        "Allow Native Code for ember-theme once (Plugins -> ember-theme) to pick images inside Discord.",
+      toastLoadingPicker: "Preparing image picker...",
+      toastPickBusy: "File dialog is already open.",
+      toastPickFailed: "Could not apply background: ",
+      cmdBgDesc: "Open Ember Appearance panel (wallpaper, colors, boxes)",
+      cmdWallDesc: "Pick a background image or .theme.css directly inside Discord",
+      setPickTitle: "Pick Background Image / Theme...",
+      setPickDesc: "Select a PNG/JPG/BMP wallpaper or .theme.css file right inside Discord",
+      setOpenTitle: "Open Appearance Panel (/bg)",
+      setOpenDesc: "Adjust wallpaper, colors, dimness, and channel/UI boxes live",
       setHeaderTitle: "Top Bar Shortcut",
       setHeaderDesc: "Show palette button in the top toolbar",
-      setQuickTitle: "Color",
+      setAccentTitle: "Accent Color",
+      setAccentDesc: "Full color picker (syncs live and persists across restarts)",
       setDimTitle: "Background Dim (%)",
       setPanelTitle: "Channel & UI Box Opacity (%)",
       setGlowTitle: "Edge Glow (%)",
-      setResetTitle: "Reset",
-      setFolderTitle: "Themes Folder",
+      setTintTitle: "Color Tint (%)",
+      setClearTitle: "Clear Background",
+      setResetTitle: "Reset Values",
+      setFolderTitle: "Open Themes Folder",
       swatches: [
         { name: "Ember", hex: "#f97316" },
         { name: "Cyan", hex: "#50c8cd" },
@@ -58,9 +81,12 @@ const T = IS_EN
       panelTitle: "Ember 外觀",
       badgePrefix: "配色 ",
       headerBtnLabel: "Ember 外觀",
+      btnPickWallpaper: "選擇背景圖片 / 匯入主題…",
+      btnPicking: "等待選擇檔案…",
       secThemeTitle: "背景主題",
       optNone: "原版外觀",
       secPaletteTitle: "調色盤",
+      hexFieldTitle: "自訂色碼（#RRGGBB）",
       hueLabel: "色相",
       satLabel: "飽和度",
       litLabel: "明度",
@@ -74,18 +100,30 @@ const T = IS_EN
       toastAppliedColor: "已套用配色：",
       toastCleared: "已恢復原版外觀。",
       toastReset: "已重置數值。",
-      toastNoTheme: "請先套用一張背景主題。",
+      toastNoTheme: "請先點「選擇背景圖片」套用一張背景。",
       toastThemeOn: "已切換：",
-      cmdDesc: "開啟 Ember 外觀與調色盤",
-      setOpenTitle: "開啟外觀調色盤",
-      setOpenDesc: "即時調整配色、背景暗度與頻道/介面框透明度",
+      toastWallpaperApplied: "已套用背景：",
+      toastNativeNeeded:
+        "請先允許 ember-theme 執行原生選圖元件一次（點彈窗 Allow Native Code，或至 插件 → ember-theme 允許）。",
+      toastLoadingPicker: "正在準備背景選圖工具…",
+      toastPickBusy: "選檔視窗已經開啟中。",
+      toastPickFailed: "無法套用背景：",
+      cmdBgDesc: "開啟 Ember 外觀面板（選背景圖、調色盤、框體透明度）",
+      cmdWallDesc: "在 Discord 內直接選擇背景圖片或匯入 .theme.css",
+      setPickTitle: "選擇背景圖片 / 匯入主題…",
+      setPickDesc: "直接在 Discord 內挑選 PNG／JPG／BMP 背景圖或 .theme.css 主題檔",
+      setOpenTitle: "開啟外觀面板（/bg）",
+      setOpenDesc: "即時調整背景圖、配色、背景暗度與頻道／介面框透明度",
       setHeaderTitle: "頂部工具列快捷鈕",
       setHeaderDesc: "在上方工具列顯示外觀按鈕",
-      setQuickTitle: "主題配色",
+      setAccentTitle: "主題配色",
+      setAccentDesc: "原生效能調色盤（即時套用，重開 Discord 也會保留）",
       setDimTitle: "背景暗度（%）",
       setPanelTitle: "頻道與介面框透明度（%）",
       setGlowTitle: "邊緣微光（%）",
-      setResetTitle: "重置設定",
+      setTintTitle: "色調融合（%）",
+      setClearTitle: "清除背景（恢復原版）",
+      setResetTitle: "重置數值",
       setFolderTitle: "開啟主題資料夾",
       swatches: [
         { name: "餘燼橘", hex: "#f97316" },
@@ -107,13 +145,18 @@ function clamp(v, lo, hi) {
   return Math.max(lo, Math.min(hi, v));
 }
 
+function normalizeHex(raw) {
+  const s = String(raw || "").trim().replace(/^#/, "");
+  if (!/^[0-9a-fA-F]{6}$/.test(s)) return null;
+  return "#" + s.toLowerCase();
+}
+
 function hexToRgb(hex) {
-  const s = String(hex || "").trim().replace(/^#/, "");
-  if (!/^[0-9a-fA-F]{6}$/.test(s)) return { r: 249, g: 115, b: 22 };
+  const clean = normalizeHex(hex) || "#f97316";
   return {
-    r: parseInt(s.slice(0, 2), 16),
-    g: parseInt(s.slice(2, 4), 16),
-    b: parseInt(s.slice(4, 6), 16),
+    r: parseInt(clean.slice(1, 3), 16),
+    g: parseInt(clean.slice(3, 5), 16),
+    b: parseInt(clean.slice(5, 7), 16),
   };
 }
 
@@ -185,6 +228,73 @@ function hslToHex(h, s, l) {
   return rgbToHex((r + m) * 255, (g + m) * 255, (b + m) * 255);
 }
 
+function readSavedNoWallpaperLook() {
+  if (!phoenix.storage || !phoenix.storage.get) return null;
+  try {
+    const raw = phoenix.storage.get(STORAGE_LOOK_KEY);
+    if (!raw || typeof raw !== "object") return null;
+    const hex = normalizeHex(raw.hex);
+    if (!hex) return null;
+    const panelPct = typeof raw.panelPct === "number" ? Math.round(clamp(raw.panelPct, 0, 85)) : 38;
+    return { hex, panelPct };
+  } catch (_) {
+    return null;
+  }
+}
+
+function saveNoWallpaperLook(look) {
+  if (!phoenix.storage) return;
+  try {
+    if (!look) {
+      if (phoenix.storage.delete) phoenix.storage.delete(STORAGE_LOOK_KEY);
+      else if (phoenix.storage.remove) phoenix.storage.remove(STORAGE_LOOK_KEY);
+      else if (phoenix.storage.set) phoenix.storage.set(STORAGE_LOOK_KEY, null);
+    } else if (phoenix.storage.set) {
+      phoenix.storage.set(STORAGE_LOOK_KEY, {
+        hex: look.hex,
+        panelPct: Math.round(clamp(look.panelPct, 0, 85)),
+      });
+    }
+  } catch (_) {}
+}
+
+function buildNoWallpaperCss(hex, panelPct) {
+  const clean = normalizeHex(hex) || "#f97316";
+  const rgb = hexToRgb(clean);
+  const strength = clamp((Number(panelPct) || 38) / 85, 0, 1);
+  const aSub = (0.06 + strength * 0.14).toFixed(2);
+  const aHov = (0.10 + strength * 0.16).toFixed(2);
+  const aSel = (0.18 + strength * 0.22).toFixed(2);
+  const aAct = (0.24 + strength * 0.24).toFixed(2);
+  const aBrd = (0.18 + strength * 0.24).toFixed(2);
+  return (
+    ":root {\n" +
+    `  --accent-color: ${clean};\n` +
+    `  --interactive-background-hover: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aHov});\n` +
+    `  --interactive-background-selected: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aSel});\n` +
+    `  --interactive-background-active: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aAct});\n` +
+    `  --interactive-accent-background-hover: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aHov});\n` +
+    `  --interactive-accent-background-selected: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aSel});\n` +
+    `  --interactive-accent-background-active: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aAct});\n` +
+    `  --control-secondary-background-hover: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aHov});\n` +
+    `  --control-secondary-background-active: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aSel});\n` +
+    `  --control-icon-only-background-hover: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aHov});\n` +
+    `  --control-icon-only-background-active: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aSel});\n` +
+    `  --togglebutton-background-selected: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aSel});\n` +
+    `  --reaction-background-reacted-default: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aSel});\n` +
+    `  --background-mod-subtle: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aSub});\n` +
+    `  --background-mod-normal: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aHov});\n` +
+    `  --background-mod-strong: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aSel});\n` +
+    `  --background-modifier-hover: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aHov});\n` +
+    `  --background-modifier-selected: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aSel});\n` +
+    `  --background-modifier-active: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aAct});\n` +
+    `  --ui-border-color: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, ${aBrd});\n` +
+    `  --border-focus: ${clean};\n` +
+    `  --input-border-active: ${clean};\n` +
+    "}\n"
+  );
+}
+
 function getActiveTheme() {
   if (!phoenix.themes || !phoenix.themes.list) return null;
   try {
@@ -211,6 +321,58 @@ function findParam(params, name) {
     if (params[i] && params[i].name === name) return params[i];
   }
   return null;
+}
+
+const nativeState = {
+  libId: null,
+  loading: null,
+  picking: false,
+};
+
+function ensureWallpaperNative(quiet) {
+  if (typeof nativeState.libId === "number") {
+    return Promise.resolve(nativeState.libId);
+  }
+  if (!phoenix.native || typeof phoenix.native.load !== "function") {
+    if (!quiet && phoenix.ui && phoenix.ui.toast) {
+      phoenix.ui.toast(T.toastNativeNeeded);
+    }
+    return Promise.resolve(null);
+  }
+  if (nativeState.loading) {
+    return nativeState.loading;
+  }
+  if (!quiet && phoenix.ui && phoenix.ui.toast) {
+    phoenix.ui.toast(T.toastLoadingPicker);
+  }
+  const req = Promise.resolve(
+    phoenix.native.load(WALLPAPER_DLL_URL, WALLPAPER_DLL_SHA256)
+  ).then(
+    (id) => {
+      nativeState.loading = null;
+      if (typeof id === "number") {
+        nativeState.libId = id;
+        return id;
+      }
+      return null;
+    },
+    (err) => {
+      nativeState.loading = null;
+      const msg = String(err || "");
+      if (!quiet && phoenix.ui && phoenix.ui.toast) {
+        if (msg.indexOf("hasn't allowed") >= 0) {
+          phoenix.ui.toast(T.toastNativeNeeded);
+        } else {
+          phoenix.ui.toast(T.toastPickFailed + msg);
+        }
+      } else if (phoenix.log && phoenix.log.warn) {
+        phoenix.log.warn("wallpaper native load deferred: " + msg);
+      }
+      return null;
+    }
+  );
+  nativeState.loading = req;
+  return req;
 }
 
 const studio = {
@@ -240,7 +402,7 @@ const studio = {
 };
 
 function syncFromActiveTheme() {
-  const list = (phoenix.themes && phoenix.themes.list) ? (phoenix.themes.list() || []) : [];
+  const list = phoenix.themes && phoenix.themes.list ? phoenix.themes.list() || [] : [];
   studio.cachedThemes = Array.isArray(list) ? list : [];
   const active = studio.cachedThemes.find((t) => t && t.active) || null;
   studio.activeId = active ? String(active.id) : "";
@@ -252,7 +414,19 @@ function syncFromActiveTheme() {
   studio.hasAccent = false;
   studio.hasGlow = false;
   studio.hasTint = false;
-  if (!active) return;
+  if (!active) {
+    const saved = readSavedNoWallpaperLook();
+    if (saved) {
+      studio.hex = saved.hex;
+      studio.panelPct = saved.panelPct;
+      const rgb = hexToRgb(studio.hex);
+      const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
+      studio.h = hsl.h;
+      studio.s = hsl.s;
+      studio.l = clamp(hsl.l, 25, 85);
+    }
+    return;
+  }
 
   const params = getThemeParams(active.id);
   for (let i = 0; i < params.length; i++) {
@@ -263,7 +437,7 @@ function syncFromActiveTheme() {
   const pAccent = studio.cachedParamMap.accent;
   if (pAccent && typeof pAccent.value === "string") {
     studio.hasAccent = true;
-    studio.hex = pAccent.value.toLowerCase();
+    studio.hex = normalizeHex(pAccent.value) || "#f97316";
     studio.lastAppliedAccent = studio.hex;
     const rgb = hexToRgb(studio.hex);
     const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
@@ -324,12 +498,15 @@ function scheduleSlideCommit() {
   if (studio.flushQueued) return;
   studio.flushQueued = true;
   if (phoenix.sleep) {
-    phoenix.sleep(45).then(() => {
-      studio.flushQueued = false;
-      flushPendingSlides();
-    }, () => {
-      studio.flushQueued = false;
-    });
+    phoenix.sleep(45).then(
+      () => {
+        studio.flushQueued = false;
+        flushPendingSlides();
+      },
+      () => {
+        studio.flushQueued = false;
+      }
+    );
   } else {
     studio.flushQueued = false;
     flushPendingSlides();
@@ -337,7 +514,7 @@ function scheduleSlideCommit() {
 }
 
 function applyAccentColor(hex, showToast, useCache) {
-  const clean = String(hex || "#f97316").toLowerCase();
+  const clean = normalizeHex(hex) || "#f97316";
   if (useCache && clean === studio.lastAppliedAccent && studio.activeId) {
     return;
   }
@@ -348,52 +525,36 @@ function applyAccentColor(hex, showToast, useCache) {
   studio.s = hsl.s;
   studio.l = clamp(hsl.l, 25, 85);
 
-  const activeId = useCache ? studio.activeId : ((getActiveTheme() || {}).id || "");
+  const activeId = useCache ? studio.activeId : (getActiveTheme() || {}).id || "";
   if (activeId) {
-    const hasAcc = useCache ? studio.hasAccent : Boolean(findParam(getThemeParams(activeId), "accent"));
+    const hasAcc = useCache
+      ? studio.hasAccent
+      : Boolean(findParam(getThemeParams(activeId), "accent"));
     if (hasAcc) {
       try {
         phoenix.themes.setParam(activeId, "accent", clean);
         studio.lastAppliedAccent = clean;
       } catch (err) {
-        if (phoenix.log && phoenix.log.warn) phoenix.log.warn("setParam accent failed: " + String(err));
+        if (phoenix.log && phoenix.log.warn) {
+          phoenix.log.warn("setParam accent failed: " + String(err));
+        }
       }
     }
   } else if (phoenix.themes && phoenix.themes.setCss) {
-    const css =
-      ":root {\n" +
-      `  --accent-color: ${clean};\n` +
-      `  --interactive-background-hover: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.16);\n` +
-      `  --interactive-background-selected: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.26);\n` +
-      `  --interactive-background-active: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.34);\n` +
-      `  --interactive-accent-background-hover: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.22);\n` +
-      `  --interactive-accent-background-selected: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.32);\n` +
-      `  --interactive-accent-background-active: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.40);\n` +
-      `  --control-secondary-background-hover: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.18);\n` +
-      `  --control-secondary-background-active: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.26);\n` +
-      `  --control-icon-only-background-hover: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.18);\n` +
-      `  --control-icon-only-background-active: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.28);\n` +
-      `  --togglebutton-background-selected: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.28);\n` +
-      `  --reaction-background-reacted-default: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.24);\n` +
-      `  --background-mod-subtle: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.12);\n` +
-      `  --background-mod-normal: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.20);\n` +
-      `  --background-mod-strong: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.28);\n` +
-      `  --background-modifier-hover: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.16);\n` +
-      `  --background-modifier-selected: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.26);\n` +
-      `  --background-modifier-active: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.34);\n` +
-      `  --ui-border-color: rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.28);\n` +
-      `  --input-border-active: ${clean};\n` +
-      "}\n";
+    const css = buildNoWallpaperCss(clean, studio.panelPct);
     try {
       phoenix.themes.setCss(css);
       studio.lastAppliedAccent = clean;
+      saveNoWallpaperLook({ hex: clean, panelPct: studio.panelPct });
     } catch (err) {
-      if (phoenix.log && phoenix.log.warn) phoenix.log.warn("setCss failed: " + String(err));
+      if (phoenix.log && phoenix.log.warn) {
+        phoenix.log.warn("setCss failed: " + String(err));
+      }
     }
   }
 
   refreshPanelHeader();
-  if (showToast) {
+  if (showToast && phoenix.ui && phoenix.ui.toast) {
     phoenix.ui.toast(T.toastAppliedColor + clean.toUpperCase());
   }
 }
@@ -403,18 +564,126 @@ function applyNumericParam(name, value, quiet, useCache) {
   if (useCache && studio.lastAppliedNum[name] === numVal) {
     return;
   }
-  const activeId = useCache ? studio.activeId : ((getActiveTheme() || {}).id || "");
+  const activeId = useCache ? studio.activeId : (getActiveTheme() || {}).id || "";
   if (!activeId) {
-    if (!quiet) phoenix.ui.toast(T.toastNoTheme);
+    if (name === "panel" && phoenix.themes && phoenix.themes.setCss) {
+      studio.panelPct = Math.round(clamp(numVal * 100, 0, 85));
+      try {
+        phoenix.themes.setCss(buildNoWallpaperCss(studio.hex, studio.panelPct));
+        studio.lastAppliedNum.panel = numVal;
+        saveNoWallpaperLook({ hex: studio.hex, panelPct: studio.panelPct });
+      } catch (_) {}
+      return;
+    }
+    if (!quiet && phoenix.ui && phoenix.ui.toast) phoenix.ui.toast(T.toastNoTheme);
     return;
   }
-  const hasParam = useCache ? Boolean(studio.cachedParamMap[name]) : Boolean(findParam(getThemeParams(activeId), name));
+  const hasParam = useCache
+    ? Boolean(studio.cachedParamMap[name])
+    : Boolean(findParam(getThemeParams(activeId), name));
   if (!hasParam) return;
   try {
     phoenix.themes.setParam(activeId, name, numVal);
     studio.lastAppliedNum[name] = numVal;
   } catch (err) {
-    if (phoenix.log && phoenix.log.warn) phoenix.log.warn(`setParam ${name} failed: ` + String(err));
+    if (phoenix.log && phoenix.log.warn) {
+      phoenix.log.warn(`setParam ${name} failed: ` + String(err));
+    }
+  }
+}
+
+async function pickWallpaperFlow() {
+  if (nativeState.picking) {
+    if (phoenix.ui && phoenix.ui.toast) phoenix.ui.toast(T.toastPickBusy);
+    return;
+  }
+  const libId = await ensureWallpaperNative(false);
+  if (typeof libId !== "number") return;
+
+  nativeState.picking = true;
+  refreshPanelFull();
+  try {
+    const payload = JSON.stringify({
+      accent: studio.hex,
+      dim: (studio.dimPct / 100).toFixed(2),
+      panel: (studio.panelPct / 100).toFixed(2),
+      glow: (studio.glowPct / 100).toFixed(2),
+      tint: (studio.tintPct / 100).toFixed(2),
+      lang: IS_EN ? "en" : "zh",
+    });
+    const startReply = phoenix.native.call(libId, "start_pick_wallpaper", payload) || "";
+    if (startReply === "BUSY") {
+      if (phoenix.ui && phoenix.ui.toast) phoenix.ui.toast(T.toastPickBusy);
+      return;
+    }
+    if (startReply !== "STARTED") {
+      if (phoenix.ui && phoenix.ui.toast) {
+        phoenix.ui.toast(T.toastPickFailed + startReply.replace(/^ERR:/, ""));
+      }
+      return;
+    }
+
+    // Poll worker thread non-blockingly so Discord stays 100% responsive while choosing file
+    const maxPolls = 4000; // ~10 min max
+    for (let i = 0; i < maxPolls; i++) {
+      if (phoenix.sleep) {
+        await phoenix.sleep(150);
+      } else {
+        break;
+      }
+      const st = phoenix.native.call(libId, "poll_pick_wallpaper", "") || "IDLE";
+      if (st === "PENDING") continue;
+      if (st === "CANCEL" || st === "IDLE") {
+        return;
+      }
+      if (st.indexOf("DONE:") === 0) {
+        const themeFile = st.slice(5).trim();
+        if (themeFile && phoenix.themes && phoenix.themes.apply) {
+          saveNoWallpaperLook(null);
+          try {
+            phoenix.themes.apply(themeFile);
+            if (phoenix.ui && phoenix.ui.toast) {
+              phoenix.ui.toast(T.toastWallpaperApplied + themeFile.replace(/\.theme\.css$/i, ""));
+            }
+          } catch (err) {
+            if (phoenix.ui && phoenix.ui.toast) {
+              phoenix.ui.toast(T.toastPickFailed + String(err));
+            }
+          }
+          syncFromActiveTheme();
+          refreshPanelFull();
+        }
+        return;
+      }
+      if (st.indexOf("ERR:") === 0) {
+        if (phoenix.ui && phoenix.ui.toast) {
+          phoenix.ui.toast(T.toastPickFailed + st.slice(4));
+        }
+        return;
+      }
+      return;
+    }
+  } catch (err) {
+    if (phoenix.ui && phoenix.ui.toast) {
+      phoenix.ui.toast(T.toastPickFailed + String(err));
+    }
+  } finally {
+    nativeState.picking = false;
+    refreshPanelFull();
+  }
+}
+
+function clearAppearance() {
+  saveNoWallpaperLook(null);
+  if (phoenix.themes && phoenix.themes.clear) {
+    try {
+      phoenix.themes.clear();
+    } catch (_) {}
+  }
+  syncFromActiveTheme();
+  refreshPanelFull();
+  if (phoenix.ui && phoenix.ui.toast) {
+    phoenix.ui.toast(T.toastCleared);
   }
 }
 
@@ -438,6 +707,22 @@ function refreshPanelHeader() {
 
 function buildPanelSections() {
   const sections = [];
+
+  // 1. Primary in-Discord background image & .theme.css picker button
+  sections.push({
+    type: "buttons",
+    buttons: [
+      {
+        label: nativeState.picking ? T.btnPicking : T.btnPickWallpaper,
+        primary: true,
+        onPress() {
+          void pickWallpaperFlow();
+        },
+      },
+    ],
+  });
+
+  // 2. Installed theme switcher
   const themes = studio.cachedThemes || [];
   const themeOptions = [{ value: "__none__", label: T.optNone }];
   for (let i = 0; i < themes.length; i++) {
@@ -456,23 +741,22 @@ function buildPanelSections() {
     options: themeOptions,
     onChange(val) {
       if (!val || val === "__none__") {
-        try {
-          phoenix.themes.clear();
-          phoenix.ui.toast(T.toastCleared);
-        } catch (_) {}
-      } else {
-        try {
-          phoenix.themes.apply(val);
-          phoenix.ui.toast(T.toastThemeOn + val);
-        } catch (err) {
-          phoenix.ui.toast(String(err));
-        }
+        clearAppearance();
+        return;
+      }
+      saveNoWallpaperLook(null);
+      try {
+        phoenix.themes.apply(val);
+        if (phoenix.ui && phoenix.ui.toast) phoenix.ui.toast(T.toastThemeOn + val);
+      } catch (err) {
+        if (phoenix.ui && phoenix.ui.toast) phoenix.ui.toast(String(err));
       }
       syncFromActiveTheme();
       refreshPanelFull();
     },
   });
 
+  // 3. 12 Quick color swatches
   for (let row = 0; row < 3; row++) {
     const btns = [];
     for (let col = 0; col < 4; col++) {
@@ -483,7 +767,7 @@ function buildPanelSections() {
         size: "small",
         primary: studio.hex.toLowerCase() === sw.hex.toLowerCase(),
         onPress() {
-          applyAccentColor(sw.hex, true);
+          applyAccentColor(sw.hex, true, false);
           refreshPanelFull();
         },
       });
@@ -495,6 +779,20 @@ function buildPanelSections() {
     });
   }
 
+  // 4. Custom hex code input (applies live once 6 hex digits are typed, without resetting cursor mid-edit)
+  sections.push({
+    type: "field",
+    title: T.hexFieldTitle,
+    value: studio.hex.toUpperCase(),
+    onInput(text) {
+      const parsed = normalizeHex(text);
+      if (parsed && parsed !== studio.hex) {
+        applyAccentColor(parsed, false, false);
+      }
+    },
+  });
+
+  // 5. Full HSL fine-tuning sliders
   sections.push({
     type: "slider",
     title: T.hueLabel,
@@ -544,6 +842,7 @@ function buildPanelSections() {
     },
   });
 
+  // 6. Wallpaper & UI box sliders
   if (studio.hasDim) {
     sections.push({
       type: "slider",
@@ -562,7 +861,7 @@ function buildPanelSections() {
       },
     });
   }
-  if (studio.hasPanel) {
+  if (studio.hasPanel || !studio.activeId) {
     sections.push({
       type: "slider",
       title: T.secPanelTitle,
@@ -617,6 +916,7 @@ function buildPanelSections() {
     });
   }
 
+  // 7. Bottom actions
   sections.push({
     type: "buttons",
     buttons: [
@@ -642,12 +942,7 @@ function buildPanelSections() {
         size: "small",
         danger: true,
         onPress() {
-          if (phoenix.themes && phoenix.themes.clear) {
-            phoenix.themes.clear();
-          }
-          syncFromActiveTheme();
-          refreshPanelFull();
-          phoenix.ui.toast(T.toastCleared);
+          clearAppearance();
         },
       },
     ],
@@ -665,7 +960,9 @@ function refreshPanelFull() {
       sections: buildPanelSections(),
     });
   } catch (err) {
-    if (phoenix.log && phoenix.log.warn) phoenix.log.warn("panel update failed: " + String(err));
+    if (phoenix.log && phoenix.log.warn) {
+      phoenix.log.warn("panel update failed: " + String(err));
+    }
   }
 }
 
@@ -693,12 +990,14 @@ function resetDefaults() {
   studio.panelPct = Math.round(clamp(defPanel * 100, 0, 85));
   studio.glowPct = Math.round(clamp(defGlow * 100, 0, 30));
   studio.tintPct = Math.round(clamp(defTint * 100, 0, 35));
-  applyAccentColor(defHex, false);
-  if (studio.hasDim) applyNumericParam("dim", studio.dimPct / 100, true);
-  if (studio.hasPanel) applyNumericParam("panel", studio.panelPct / 100, true);
-  if (studio.hasGlow) applyNumericParam("glow", studio.glowPct / 100, true);
-  if (studio.hasTint) applyNumericParam("tint", studio.tintPct / 100, true);
-  phoenix.ui.toast(T.toastReset);
+  applyAccentColor(defHex, false, false);
+  if (studio.hasDim) applyNumericParam("dim", studio.dimPct / 100, true, false);
+  if (studio.hasPanel || !studio.activeId) {
+    applyNumericParam("panel", studio.panelPct / 100, true, false);
+  }
+  if (studio.hasGlow) applyNumericParam("glow", studio.glowPct / 100, true, false);
+  if (studio.hasTint) applyNumericParam("tint", studio.tintPct / 100, true, false);
+  if (phoenix.ui && phoenix.ui.toast) phoenix.ui.toast(T.toastReset);
 }
 
 function openStudioPanel() {
@@ -715,8 +1014,8 @@ function openStudioPanel() {
         title: T.panelTitle,
         x: 68,
         y: 68,
-        width: 400,
-        maxHeight: 620,
+        width: 410,
+        maxHeight: 680,
         closable: true,
         minimizable: true,
         header: buildHeaderItems(),
@@ -727,7 +1026,9 @@ function openStudioPanel() {
       });
       return;
     } catch (err) {
-      if (phoenix.log && phoenix.log.warn) phoenix.log.warn("showFloatingPanel fallback: " + String(err));
+      if (phoenix.log && phoenix.log.warn) {
+        phoenix.log.warn("showFloatingPanel fallback: " + String(err));
+      }
     }
   }
   phoenix.ui.openPage({
@@ -762,12 +1063,23 @@ function syncHeaderButton(show) {
         },
       });
     } catch (err) {
-      if (phoenix.log && phoenix.log.warn) phoenix.log.warn("addHeaderButton skipped: " + String(err));
+      if (phoenix.log && phoenix.log.warn) {
+        phoenix.log.warn("addHeaderButton skipped: " + String(err));
+      }
     }
   }
 }
 
 const settings = phoenix.settings.define({
+  pickWallpaperBtn: {
+    type: "button",
+    title: T.setPickTitle,
+    description: T.setPickDesc,
+    onPress() {
+      syncFromActiveTheme();
+      void pickWallpaperFlow();
+    },
+  },
   openStudio: {
     type: "button",
     title: T.setOpenTitle,
@@ -785,13 +1097,14 @@ const settings = phoenix.settings.define({
       syncHeaderButton(Boolean(on));
     },
   },
-  quickPalette: {
-    type: "select",
-    title: T.setQuickTitle,
+  accentColor: {
+    type: "color",
+    title: T.setAccentTitle,
+    description: T.setAccentDesc,
     default: "#f97316",
-    options: T.swatches.map((sw) => ({ value: sw.hex, label: `${sw.name} (${sw.hex.toUpperCase()})` })),
     onChange(val) {
-      applyAccentColor(val, true);
+      syncFromActiveTheme();
+      applyAccentColor(val, true, false);
       refreshPanelFull();
     },
   },
@@ -803,8 +1116,9 @@ const settings = phoenix.settings.define({
     step: 1,
     default: 48,
     onChange(val) {
+      syncFromActiveTheme();
       studio.dimPct = Math.round(val);
-      applyNumericParam("dim", studio.dimPct / 100, false);
+      applyNumericParam("dim", studio.dimPct / 100, false, false);
       refreshPanelFull();
     },
   },
@@ -816,8 +1130,9 @@ const settings = phoenix.settings.define({
     step: 1,
     default: 38,
     onChange(val) {
+      syncFromActiveTheme();
       studio.panelPct = Math.round(val);
-      applyNumericParam("panel", studio.panelPct / 100, false);
+      applyNumericParam("panel", studio.panelPct / 100, false, false);
       refreshPanelFull();
     },
   },
@@ -829,9 +1144,31 @@ const settings = phoenix.settings.define({
     step: 1,
     default: 6,
     onChange(val) {
+      syncFromActiveTheme();
       studio.glowPct = Math.round(val);
-      applyNumericParam("glow", studio.glowPct / 100, false);
+      applyNumericParam("glow", studio.glowPct / 100, false, false);
       refreshPanelFull();
+    },
+  },
+  tintPercent: {
+    type: "slider",
+    title: T.setTintTitle,
+    min: 0,
+    max: 35,
+    step: 1,
+    default: 0,
+    onChange(val) {
+      syncFromActiveTheme();
+      studio.tintPct = Math.round(val);
+      applyNumericParam("tint", studio.tintPct / 100, false, false);
+      refreshPanelFull();
+    },
+  },
+  clearThemeBtn: {
+    type: "button",
+    title: T.setClearTitle,
+    onPress() {
+      clearAppearance();
     },
   },
   resetDefaultsBtn: {
@@ -854,12 +1191,38 @@ const settings = phoenix.settings.define({
   },
 });
 
+// Restore persisted no-wallpaper custom colors on startup when no .theme.css is active
+syncFromActiveTheme();
+if (!studio.activeId) {
+  const savedLook = readSavedNoWallpaperLook();
+  if (savedLook && phoenix.themes && phoenix.themes.setCss) {
+    try {
+      phoenix.themes.setCss(buildNoWallpaperCss(savedLook.hex, savedLook.panelPct));
+      studio.lastAppliedAccent = savedLook.hex;
+    } catch (_) {}
+  }
+}
+
+// Preload native wallpaper picker once user has granted native permission so its hash pins automatically
+if (phoenix.native && typeof phoenix.native.load === "function") {
+  void ensureWallpaperNative(true);
+}
+
 syncHeaderButton(Boolean(settings.showHeaderBtn));
 
 phoenix.commands.register({
   name: "bg",
-  description: T.cmdDesc,
+  description: T.cmdBgDesc,
   execute() {
     openStudioPanel();
+  },
+});
+
+phoenix.commands.register({
+  name: "wallpaper",
+  description: T.cmdWallDesc,
+  execute() {
+    syncFromActiveTheme();
+    void pickWallpaperFlow();
   },
 });

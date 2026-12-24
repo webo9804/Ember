@@ -63,7 +63,7 @@ namespace EmberInstaller
                     }
                     var target = installs[0];
                     bool repair = false;
-                    bool withTheme = false;
+                    bool withTheme = true;
                     UiLang cliLang = UiLang.ZhTW;
                     for (int i = 1; i < args.Length; i++)
                     {
@@ -74,6 +74,10 @@ namespace EmberInstaller
                         else if (string.Equals(args[i], "--with-theme", StringComparison.OrdinalIgnoreCase))
                         {
                             withTheme = true;
+                        }
+                        else if (string.Equals(args[i], "--no-theme", StringComparison.OrdinalIgnoreCase))
+                        {
+                            withTheme = false;
                         }
                         else if (string.Equals(args[i], "--en", StringComparison.OrdinalIgnoreCase))
                         {
@@ -1207,7 +1211,7 @@ namespace EmberInstaller
                 {
                     var req = (HttpWebRequest)WebRequest.Create(url);
                     req.Method = "GET";
-                    req.UserAgent = "Ember/2.2";
+                    req.UserAgent = "Ember/2.3";
                     req.Timeout = timeoutMs;
                     req.ReadWriteTimeout = timeoutMs;
                     req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
@@ -1639,7 +1643,7 @@ namespace EmberInstaller
                 {
                     var req = (HttpWebRequest)WebRequest.Create(ep);
                     req.Method = "HEAD";
-                    req.UserAgent = "Ember/2.2";
+                    req.UserAgent = "Ember/2.3";
                     req.Timeout = 6000;
                     using (var resp = (HttpWebResponse)req.GetResponse()) { }
                 }
@@ -4711,263 +4715,6 @@ namespace EmberInstaller
         }
     }
 
-    internal sealed class FlatSlider : Control
-    {
-        private int _min = 10;
-        private int _max = 85;
-        private int _value = 48;
-        private bool _dragging;
-
-        public event EventHandler ValueChanged;
-
-        public int Minimum
-        {
-            get { return _min; }
-            set { _min = value; Invalidate(); }
-        }
-
-        public int Maximum
-        {
-            get { return _max; }
-            set { _max = value; Invalidate(); }
-        }
-
-        public int Value
-        {
-            get { return _value; }
-            set
-            {
-                int clamped = Math.Max(_min, Math.Min(_max, value));
-                if (clamped != _value)
-                {
-                    _value = clamped;
-                    Invalidate();
-                    if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
-                }
-            }
-        }
-
-        public Color AccentColor { get; set; }
-
-        public FlatSlider()
-        {
-            AccentColor = Color.FromArgb(249, 115, 22);
-            Cursor = Cursors.Hand;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-        }
-
-        private void UpdateFromMouse(int x)
-        {
-            int pad = 9;
-            int span = Math.Max(1, Width - pad * 2);
-            double ratio = Math.Max(0.0, Math.Min(1.0, (x - pad) / (double)span));
-            Value = _min + (int)Math.Round(ratio * (_max - _min));
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            if (Enabled && e.Button == MouseButtons.Left)
-            {
-                _dragging = true;
-                UpdateFromMouse(e.X);
-            }
-            base.OnMouseDown(e);
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            if (_dragging && Enabled)
-            {
-                UpdateFromMouse(e.X);
-            }
-            base.OnMouseMove(e);
-        }
-
-        protected override void OnMouseUp(MouseEventArgs e)
-        {
-            _dragging = false;
-            base.OnMouseUp(e);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Parent != null ? Parent.BackColor : Color.FromArgb(26, 31, 41));
-
-            int pad = 9;
-            int trackY = Height / 2;
-            int trackW = Math.Max(1, Width - pad * 2);
-            double ratio = (_max > _min) ? ((_value - _min) / (double)(_max - _min)) : 0.0;
-            int fillW = (int)Math.Round(trackW * ratio);
-
-            using (var trackPen = new Pen(Color.FromArgb(46, 53, 66), 5f))
-            {
-                trackPen.StartCap = LineCap.Round;
-                trackPen.EndCap = LineCap.Round;
-                g.DrawLine(trackPen, pad, trackY, pad + trackW, trackY);
-            }
-            if (fillW > 0)
-            {
-                using (var fillPen = new Pen(Enabled ? AccentColor : Color.FromArgb(80, 92, 106), 5f))
-                {
-                    fillPen.StartCap = LineCap.Round;
-                    fillPen.EndCap = LineCap.Round;
-                    g.DrawLine(fillPen, pad, trackY, pad + fillW, trackY);
-                }
-            }
-
-            int knobX = pad + fillW;
-            var knobRect = new Rectangle(knobX - 7, trackY - 7, 14, 14);
-            using (var kb = new SolidBrush(Enabled ? Color.FromArgb(245, 249, 252) : Color.FromArgb(130, 140, 152)))
-            using (var kp = new Pen(Enabled ? AccentColor : Color.FromArgb(80, 92, 106), 2f))
-            {
-                g.FillEllipse(kb, knobRect);
-                g.DrawEllipse(kp, knobRect);
-            }
-        }
-    }
-
-    internal sealed class ColorSwatchButton : Control
-    {
-        public Color SwatchColor { get; set; }
-        public bool Selected { get; set; }
-        private bool _hover;
-
-        public ColorSwatchButton(Color color)
-        {
-            SwatchColor = color;
-            Size = new Size(26, 26);
-            Cursor = Cursors.Hand;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-        }
-
-        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.Clear(Parent != null ? Parent.BackColor : Color.FromArgb(26, 31, 41));
-
-            if (Selected || _hover)
-            {
-                using (var ring = new Pen(Selected ? Color.White : Color.FromArgb(180, 200, 220), Selected ? 2f : 1.3f))
-                {
-                    g.DrawEllipse(ring, 2, 2, Width - 5, Height - 5);
-                }
-            }
-            using (var b = new SolidBrush(SwatchColor))
-            {
-                g.FillEllipse(b, 5, 5, Width - 11, Height - 11);
-            }
-        }
-    }
-
-    internal sealed class WallpaperPreviewBox : Control
-    {
-        public Image Thumbnail { get; set; }
-        public Color AccentColor { get; set; }
-        public int DimPercent { get; set; }
-        public int PanelPercent { get; set; }
-        public string OverlayText { get; set; }
-
-        public WallpaperPreviewBox()
-        {
-            AccentColor = Color.FromArgb(249, 115, 22);
-            DimPercent = 48;
-            PanelPercent = 38;
-            OverlayText = "";
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            var g = e.Graphics;
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-
-            var rect = new Rectangle(0, 0, Width - 1, Height - 1);
-            using (var bg = new SolidBrush(Color.FromArgb(16, 19, 25)))
-            {
-                g.FillRectangle(bg, rect);
-            }
-
-            if (Thumbnail != null)
-            {
-                float rw = (float)Width / Thumbnail.Width;
-                float rh = (float)Height / Thumbnail.Height;
-                float scale = Math.Max(rw, rh);
-                float dw = Thumbnail.Width * scale;
-                float dh = Thumbnail.Height * scale;
-                float dx = (Width - dw) / 2f;
-                float dy = (Height - dh) / 2f;
-                g.DrawImage(Thumbnail, dx, dy, dw, dh);
-
-                int alpha = Math.Max(15, Math.Min(220, (int)Math.Round(DimPercent * 2.55)));
-                using (var veil = new SolidBrush(Color.FromArgb(alpha, 0, 0, 0)))
-                {
-                    g.FillRectangle(veil, rect);
-                }
-            }
-            else
-            {
-                using (var grad = new LinearGradientBrush(
-                    rect,
-                    Color.FromArgb(22, 26, 35),
-                    Color.FromArgb(
-                        Math.Min(255, 20 + AccentColor.R / 5),
-                        Math.Min(255, 22 + AccentColor.G / 5),
-                        Math.Min(255, 28 + AccentColor.B / 5)),
-                    35f))
-                {
-                    g.FillRectangle(grad, rect);
-                }
-            }
-
-            // Mini sidebar + tinted channel-row highlight box reflecting PanelPercent & AccentColor
-            int boxAlpha = Math.Max(10, Math.Min(225, (int)Math.Round(PanelPercent * 2.55)));
-            using (var sb = new SolidBrush(Color.FromArgb(boxAlpha, 0, 0, 0)))
-            {
-                g.FillRectangle(sb, 4, 4, 38, Height - 26);
-            }
-            int pillAlpha = Math.Max(55, Math.Min(215, (int)Math.Round((PanelPercent * 0.65 + 26) * 2.55)));
-            using (var pill = new SolidBrush(Color.FromArgb(pillAlpha, AccentColor.R / 2 + 12, AccentColor.G / 2 + 12, AccentColor.B / 2 + 12)))
-            {
-                g.FillRectangle(pill, 7, 13, 32, 10);
-            }
-            using (var lb = new SolidBrush(Color.FromArgb(200, 238, 242, 248)))
-            {
-                g.FillRectangle(lb, 11, 17, 20, 2);
-                g.FillRectangle(lb, 48, 12, 50, 3);
-                g.FillRectangle(lb, 48, 20, 64, 3);
-                g.FillRectangle(lb, 48, 28, 42, 3);
-            }
-
-            if (!string.IsNullOrEmpty(OverlayText))
-            {
-                var bar = new Rectangle(1, Height - 20, Width - 2, 19);
-                using (var bb = new SolidBrush(Color.FromArgb(178, 10, 13, 18)))
-                {
-                    g.FillRectangle(bb, bar);
-                }
-                TextRenderer.DrawText(
-                    g,
-                    OverlayText,
-                    new Font("Microsoft JhengHei UI", 7.8f, FontStyle.Regular),
-                    bar,
-                    Color.FromArgb(232, 240, 248),
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-            }
-
-            using (var border = new Pen(AccentColor, 1.8f))
-            {
-                g.DrawRectangle(border, 1, 1, Width - 3, Height - 3);
-            }
-        }
-    }
-
     internal sealed class LangChoiceCard : Button
     {
         public string MainTitle { get; set; }
@@ -5122,25 +4869,8 @@ namespace EmberInstaller
         private static readonly Color TextPrimary = Color.FromArgb(242, 246, 250);
         private static readonly Color TextMuted = Color.FromArgb(154, 166, 184);
 
-        private static readonly Color[] QuickSwatches = new[]
-        {
-            Color.FromArgb(249, 115, 22),   // Ember
-            Color.FromArgb(80, 200, 205),   // Cyan
-            Color.FromArgb(244, 114, 182),  // Sakura
-            Color.FromArgb(167, 139, 250),  // Lavender
-            Color.FromArgb(96, 165, 250),   // Sky
-            Color.FromArgb(52, 211, 153),   // Emerald
-            Color.FromArgb(251, 191, 36),   // Amber
-            Color.FromArgb(226, 232, 240)   // Pearl
-        };
-
         private UiLang _lang = UiLang.ZhTW;
         private List<DiscordInstall> _installs = new List<DiscordInstall>();
-        private ThemeImportChoice _themeChoice = ThemeImportChoice.Empty();
-        private Color _pickedAccent = Color.FromArgb(249, 115, 22);
-        private int _dimPercent = 48;
-        private int _panelPercent = 38;
-        private Image _previewImage;
         private bool _busy;
 
         private Label _lblTitle;
@@ -5154,26 +4884,10 @@ namespace EmberInstaller
         private ComboBox _cmbInstalls;
         private RoundedButton _btnBrowseDiscord;
 
-        private Panel _cardTheme;
-        private Label _lblThemeHeader;
-        private WallpaperPreviewBox _previewBox;
-        private RoundedButton _btnPickImage;
-        private RoundedButton _btnPickColor;
-        private List<ColorSwatchButton> _swatchButtons = new List<ColorSwatchButton>();
-        private Label _lblColorHex;
-        private Label _lblDimTitle;
-        private FlatSlider _sliderDim;
-        private Label _lblDimVal;
-        private Label _lblPanelTitle;
-        private FlatSlider _sliderPanel;
-        private Label _lblPanelVal;
-        private RoundedButton _btnApplyBgLive;
-        private RoundedButton _btnPickCss;
-        private RoundedButton _btnClearTheme;
-
         private Panel _cardOptions;
         private Label _lblOptionsHeader;
         private CheckBox _chkPlugins;
+        private Label _lblOptionsHint;
 
         private FlatProgressBar _progress;
         private Label _lblProgressText;
@@ -5185,7 +4899,6 @@ namespace EmberInstaller
         private LinkLabel _lnkDiagnose;
         private LinkLabel _lnkOpenFolder;
         private Label _lblFooterTip;
-        private string _previewCacheKey;
 
         public InstallerForm() : this(UiLang.ZhTW) { }
 
@@ -5193,7 +4906,7 @@ namespace EmberInstaller
         {
             _lang = initialLang;
             Text = "Ember";
-            ClientSize = new Size(560, 686);
+            ClientSize = new Size(560, 456);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -5206,21 +4919,6 @@ namespace EmberInstaller
             BuildUi();
             RefreshDetection();
             ApplyLanguage();
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing && _previewImage != null)
-            {
-                try { _previewImage.Dispose(); } catch { }
-                _previewImage = null;
-            }
-            base.Dispose(disposing);
-        }
-
-        private static string ColorToHex(Color c)
-        {
-            return string.Format("#{0:x2}{1:x2}{2:x2}", c.R, c.G, c.B);
         }
 
         private Panel CreateCard(int x, int y, int w, int h)
@@ -5339,9 +5037,9 @@ namespace EmberInstaller
             _cardStatus.Controls.Add(_btnBrowseDiscord);
             Controls.Add(_cardStatus);
 
-            // Card 2: Appearance (Wallpaper + Color Palette + Dim + Box Opacity)
-            _cardTheme = CreateCard(24, 180, 512, 224);
-            _lblThemeHeader = new Label
+            // Card 2: In-Discord Appearance Studio option (all wallpaper/color controls live inside Discord!)
+            _cardOptions = CreateCard(24, 180, 512, 82);
+            _lblOptionsHeader = new Label
             {
                 Location = new Point(16, 10),
                 Size = new Size(480, 20),
@@ -5349,226 +5047,32 @@ namespace EmberInstaller
                 ForeColor = AccentEmberHover,
                 UseMnemonic = false
             };
-
-            _previewBox = new WallpaperPreviewBox
-            {
-                Location = new Point(16, 36),
-                Size = new Size(126, 76),
-                AccentColor = _pickedAccent,
-                DimPercent = _dimPercent,
-                PanelPercent = _panelPercent
-            };
-
-            _btnPickImage = new RoundedButton
-            {
-                Location = new Point(154, 36),
-                Size = new Size(168, 34),
-                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
-                ForeColor = TextPrimary,
-                NormalBack = Color.FromArgb(36, 42, 54),
-                HoverBack = Color.FromArgb(48, 56, 72),
-                BorderCol = Color.FromArgb(72, 82, 102),
-                CornerRadius = 8
-            };
-            _btnPickImage.Click += delegate { PickWallpaperImage(); };
-
-            _btnPickColor = new RoundedButton
-            {
-                Location = new Point(330, 36),
-                Size = new Size(166, 34),
-                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
-                ForeColor = TextPrimary,
-                NormalBack = Color.FromArgb(36, 42, 54),
-                HoverBack = Color.FromArgb(48, 56, 72),
-                BorderCol = Color.FromArgb(72, 82, 102),
-                CornerRadius = 8
-            };
-            _btnPickColor.Click += delegate { PickAccentColorDialog(); };
-
-            _swatchButtons.Clear();
-            for (int i = 0; i < QuickSwatches.Length; i++)
-            {
-                Color swCol = QuickSwatches[i];
-                var sw = new ColorSwatchButton(swCol)
-                {
-                    Location = new Point(154 + i * 32, 82),
-                    Selected = (i == 0)
-                };
-                sw.Click += delegate { SetPickedAccent(swCol); };
-                _swatchButtons.Add(sw);
-                _cardTheme.Controls.Add(sw);
-            }
-
-            _lblColorHex = new Label
-            {
-                Location = new Point(416, 84),
-                Size = new Size(80, 22),
-                TextAlign = ContentAlignment.MiddleRight,
-                Font = new Font("Consolas", 9f, FontStyle.Bold),
-                ForeColor = _pickedAccent,
-                Text = "#F97316",
-                UseMnemonic = false
-            };
-
-            // Slider 1: Background Dim
-            _lblDimTitle = new Label
-            {
-                Location = new Point(16, 120),
-                Size = new Size(124, 22),
-                Font = new Font("Microsoft JhengHei UI", 8.8f, FontStyle.Regular),
-                ForeColor = TextMuted,
-                TextAlign = ContentAlignment.MiddleLeft,
-                UseMnemonic = false
-            };
-            _sliderDim = new FlatSlider
-            {
-                Location = new Point(144, 120),
-                Size = new Size(298, 22),
-                Minimum = 10,
-                Maximum = 85,
-                Value = _dimPercent,
-                AccentColor = _pickedAccent
-            };
-            _sliderDim.ValueChanged += delegate
-            {
-                _dimPercent = _sliderDim.Value;
-                _themeChoice.DimPercent = _dimPercent;
-                _lblDimVal.Text = _dimPercent + "%";
-                _previewBox.DimPercent = _dimPercent;
-                _previewBox.Invalidate();
-            };
-            _lblDimVal = new Label
-            {
-                Location = new Point(448, 120),
-                Size = new Size(48, 22),
-                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
-                ForeColor = AccentEmberHover,
-                TextAlign = ContentAlignment.MiddleRight,
-                Text = "48%",
-                UseMnemonic = false
-            };
-
-            // Slider 2: Channel & UI Box Opacity
-            _lblPanelTitle = new Label
-            {
-                Location = new Point(16, 148),
-                Size = new Size(124, 22),
-                Font = new Font("Microsoft JhengHei UI", 8.8f, FontStyle.Regular),
-                ForeColor = TextMuted,
-                TextAlign = ContentAlignment.MiddleLeft,
-                UseMnemonic = false
-            };
-            _sliderPanel = new FlatSlider
-            {
-                Location = new Point(144, 148),
-                Size = new Size(298, 22),
-                Minimum = 0,
-                Maximum = 85,
-                Value = _panelPercent,
-                AccentColor = _pickedAccent
-            };
-            _sliderPanel.ValueChanged += delegate
-            {
-                _panelPercent = _sliderPanel.Value;
-                _themeChoice.PanelPercent = _panelPercent;
-                _lblPanelVal.Text = _panelPercent + "%";
-                _previewBox.PanelPercent = _panelPercent;
-                _previewBox.Invalidate();
-            };
-            _lblPanelVal = new Label
-            {
-                Location = new Point(448, 148),
-                Size = new Size(48, 22),
-                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
-                ForeColor = AccentEmberHover,
-                TextAlign = ContentAlignment.MiddleRight,
-                Text = "38%",
-                UseMnemonic = false
-            };
-
-            // Card 2 action row
-            _btnApplyBgLive = new RoundedButton
-            {
-                Location = new Point(16, 180),
-                Size = new Size(236, 32),
-                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(20, 14, 10),
-                NormalBack = AccentEmberHover,
-                HoverBack = Color.FromArgb(253, 168, 94),
-                BorderCol = AccentEmberHover,
-                CornerRadius = 8
-            };
-            _btnApplyBgLive.Click += delegate { ApplyVisualStudioNow(); };
-
-            _btnPickCss = new RoundedButton
-            {
-                Location = new Point(260, 180),
-                Size = new Size(144, 32),
-                Font = new Font("Microsoft JhengHei UI", 8.6f, FontStyle.Regular),
-                ForeColor = TextMuted,
-                NormalBack = Color.FromArgb(32, 37, 48),
-                HoverBack = Color.FromArgb(44, 51, 64),
-                BorderCol = Color.FromArgb(58, 66, 82),
-                CornerRadius = 8
-            };
-            _btnPickCss.Click += delegate { PickThemeCss(); };
-
-            _btnClearTheme = new RoundedButton
-            {
-                Location = new Point(412, 180),
-                Size = new Size(84, 32),
-                Font = new Font("Microsoft JhengHei UI", 8.6f, FontStyle.Regular),
-                ForeColor = Color.FromArgb(245, 168, 178),
-                NormalBack = Color.FromArgb(44, 28, 34),
-                HoverBack = Color.FromArgb(62, 36, 44),
-                BorderCol = Color.FromArgb(110, 56, 68),
-                CornerRadius = 8
-            };
-            _btnClearTheme.Click += delegate { ClearWallpaperAction(); };
-
-            _cardTheme.Controls.Add(_lblThemeHeader);
-            _cardTheme.Controls.Add(_previewBox);
-            _cardTheme.Controls.Add(_btnPickImage);
-            _cardTheme.Controls.Add(_btnPickColor);
-            _cardTheme.Controls.Add(_lblColorHex);
-            _cardTheme.Controls.Add(_lblDimTitle);
-            _cardTheme.Controls.Add(_sliderDim);
-            _cardTheme.Controls.Add(_lblDimVal);
-            _cardTheme.Controls.Add(_lblPanelTitle);
-            _cardTheme.Controls.Add(_sliderPanel);
-            _cardTheme.Controls.Add(_lblPanelVal);
-            _cardTheme.Controls.Add(_btnApplyBgLive);
-            _cardTheme.Controls.Add(_btnPickCss);
-            _cardTheme.Controls.Add(_btnClearTheme);
-            Controls.Add(_cardTheme);
-
-            // Card 3: Plugins
-            _cardOptions = CreateCard(24, 414, 512, 64);
-            _lblOptionsHeader = new Label
-            {
-                Location = new Point(16, 9),
-                Size = new Size(350, 20),
-                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
-                ForeColor = AccentEmberHover,
-                UseMnemonic = false
-            };
             _chkPlugins = new CheckBox
             {
-                Location = new Point(18, 32),
-                Size = new Size(482, 24),
-                Checked = false,
+                Location = new Point(18, 33),
+                Size = new Size(480, 22),
+                Checked = true,
                 ForeColor = TextPrimary,
                 BackColor = CardBg,
                 UseMnemonic = false
             };
+            _lblOptionsHint = new Label
+            {
+                Location = new Point(36, 56),
+                Size = new Size(462, 18),
+                Font = new Font("Microsoft JhengHei UI", 8.3f, FontStyle.Regular),
+                ForeColor = TextMuted,
+                UseMnemonic = false
+            };
             _cardOptions.Controls.Add(_lblOptionsHeader);
             _cardOptions.Controls.Add(_chkPlugins);
+            _cardOptions.Controls.Add(_lblOptionsHint);
             Controls.Add(_cardOptions);
 
             // Progress Bar + Status
             _progress = new FlatProgressBar
             {
-                Location = new Point(24, 490),
+                Location = new Point(24, 274),
                 Size = new Size(512, 8),
                 Value = 0
             };
@@ -5576,7 +5080,7 @@ namespace EmberInstaller
 
             _lblProgressText = new Label
             {
-                Location = new Point(24, 504),
+                Location = new Point(24, 288),
                 Size = new Size(512, 22),
                 Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Regular),
                 ForeColor = TextMuted,
@@ -5587,7 +5091,7 @@ namespace EmberInstaller
             // Main Action Buttons
             _btnInstall = new RoundedButton
             {
-                Location = new Point(24, 534),
+                Location = new Point(24, 316),
                 Size = new Size(216, 44),
                 Font = new Font("Microsoft JhengHei UI", 10.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(20, 14, 10),
@@ -5601,7 +5105,7 @@ namespace EmberInstaller
 
             _btnRepair = new RoundedButton
             {
-                Location = new Point(250, 534),
+                Location = new Point(250, 316),
                 Size = new Size(138, 44),
                 Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Bold),
                 ForeColor = TextPrimary,
@@ -5615,7 +5119,7 @@ namespace EmberInstaller
 
             _btnUninstall = new RoundedButton
             {
-                Location = new Point(398, 534),
+                Location = new Point(398, 316),
                 Size = new Size(138, 44),
                 Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(255, 168, 178),
@@ -5630,7 +5134,7 @@ namespace EmberInstaller
             // Launch Button
             _btnLaunch = new RoundedButton
             {
-                Location = new Point(24, 588),
+                Location = new Point(24, 370),
                 Size = new Size(512, 42),
                 Font = new Font("Microsoft JhengHei UI", 10f, FontStyle.Bold),
                 ForeColor = AccentEmberHover,
@@ -5645,8 +5149,8 @@ namespace EmberInstaller
             // Footer
             _lblFooterTip = new Label
             {
-                Location = new Point(24, 642),
-                Size = new Size(340, 24),
+                Location = new Point(24, 422),
+                Size = new Size(340, 22),
                 Font = new Font("Microsoft JhengHei UI", 8.5f, FontStyle.Regular),
                 ForeColor = TextMuted,
                 UseMnemonic = false
@@ -5655,7 +5159,7 @@ namespace EmberInstaller
 
             _lnkDiagnose = new LinkLabel
             {
-                Location = new Point(366, 642),
+                Location = new Point(366, 422),
                 Size = new Size(76, 22),
                 TextAlign = ContentAlignment.MiddleRight,
                 LinkColor = AccentEmberHover,
@@ -5668,7 +5172,7 @@ namespace EmberInstaller
 
             _lnkOpenFolder = new LinkLabel
             {
-                Location = new Point(446, 642),
+                Location = new Point(446, 422),
                 Size = new Size(92, 22),
                 TextAlign = ContentAlignment.MiddleRight,
                 LinkColor = AccentEmberHover,
@@ -5685,209 +5189,6 @@ namespace EmberInstaller
                 }
             };
             Controls.Add(_lnkOpenFolder);
-        }
-
-        private void SetPickedAccent(Color c)
-        {
-            _pickedAccent = c;
-            string hex = ColorToHex(c);
-            _themeChoice.AccentHex = hex;
-            _lblColorHex.Text = hex.ToUpperInvariant();
-            _lblColorHex.ForeColor = c;
-            _sliderDim.AccentColor = c;
-            _sliderDim.Invalidate();
-            _sliderPanel.AccentColor = c;
-            _sliderPanel.Invalidate();
-            _previewBox.AccentColor = c;
-            _previewBox.Invalidate();
-            foreach (var sw in _swatchButtons)
-            {
-                sw.Selected = (sw.SwatchColor.R == c.R && sw.SwatchColor.G == c.G && sw.SwatchColor.B == c.B);
-                sw.Invalidate();
-            }
-        }
-
-        private void PickAccentColorDialog()
-        {
-            using (var dlg = new ColorDialog())
-            {
-                dlg.FullOpen = true;
-                dlg.AnyColor = true;
-                dlg.Color = _pickedAccent;
-                if (dlg.ShowDialog(this) == DialogResult.OK)
-                {
-                    SetPickedAccent(dlg.Color);
-                }
-            }
-        }
-
-        private void LoadPreviewImage(string path)
-        {
-            if (string.IsNullOrEmpty(path) || !File.Exists(path))
-            {
-                _previewCacheKey = null;
-                if (_previewImage != null)
-                {
-                    _previewBox.Thumbnail = null;
-                    try { _previewImage.Dispose(); } catch { }
-                    _previewImage = null;
-                }
-                _previewBox.Invalidate();
-                return;
-            }
-            string cacheKey = path + "|" + File.GetLastWriteTimeUtc(path).Ticks;
-            if (string.Equals(_previewCacheKey, cacheKey, StringComparison.Ordinal) && _previewImage != null)
-            {
-                return;
-            }
-            if (_previewImage != null)
-            {
-                _previewBox.Thumbnail = null;
-                try { _previewImage.Dispose(); } catch { }
-                _previewImage = null;
-            }
-            try
-            {
-                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                using (var img = Image.FromStream(fs, false, false))
-                {
-                    var thumb = new Bitmap(252, 152);
-                    using (var g = Graphics.FromImage(thumb))
-                    {
-                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        g.SmoothingMode = SmoothingMode.HighQuality;
-                        g.DrawImage(img, 0, 0, 252, 152);
-                    }
-                    _previewImage = thumb;
-                }
-                _previewCacheKey = cacheKey;
-                _previewBox.Thumbnail = _previewImage;
-            }
-            catch
-            {
-                _previewCacheKey = null;
-            }
-            _previewBox.Invalidate();
-        }
-
-        private void PickWallpaperImage()
-        {
-            bool zh = (_lang == UiLang.ZhTW);
-            using (var dlg = new OpenFileDialog())
-            {
-                dlg.Title = zh ? "選擇背景圖片" : "Select Background Image";
-                dlg.Filter = zh
-                    ? "圖片檔 (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp"
-                    : "Images (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp";
-                if (dlg.ShowDialog(this) == DialogResult.OK)
-                {
-                    _themeChoice = new ThemeImportChoice
-                    {
-                        Kind = ThemeImportKind.ImageFile,
-                        FilePath = dlg.FileName,
-                        AccentHex = ColorToHex(_pickedAccent),
-                        DimPercent = _dimPercent,
-                        PanelPercent = _panelPercent
-                    };
-                    LoadPreviewImage(dlg.FileName);
-                    UpdateThemeLabel();
-                }
-            }
-        }
-
-        private void PickThemeCss()
-        {
-            bool zh = (_lang == UiLang.ZhTW);
-            using (var dlg = new OpenFileDialog())
-            {
-                dlg.Title = zh ? "匯入主題檔" : "Import Theme (.theme.css)";
-                dlg.Filter = zh
-                    ? "主題檔 (*.theme.css;*.css)|*.theme.css;*.css"
-                    : "Theme Files (*.theme.css;*.css)|*.theme.css;*.css";
-                string vencordThemes = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                    "Vencord", "themes");
-                if (Directory.Exists(vencordThemes))
-                {
-                    dlg.InitialDirectory = vencordThemes;
-                }
-                if (dlg.ShowDialog(this) == DialogResult.OK)
-                {
-                    _themeChoice = new ThemeImportChoice
-                    {
-                        Kind = ThemeImportKind.ThemeCssFile,
-                        FilePath = dlg.FileName,
-                        AccentHex = ColorToHex(_pickedAccent),
-                        DimPercent = _dimPercent,
-                        PanelPercent = _panelPercent
-                    };
-                    LoadPreviewImage(null);
-                    UpdateThemeLabel();
-                }
-            }
-        }
-
-        private async void ApplyVisualStudioNow()
-        {
-            var cur = SelectedInstall();
-            if (cur == null) return;
-            bool zh = (_lang == UiLang.ZhTW);
-            SetBusy(true);
-            try
-            {
-                _themeChoice.AccentHex = ColorToHex(_pickedAccent);
-                _themeChoice.DimPercent = _dimPercent;
-                _themeChoice.PanelPercent = _panelPercent;
-                ThemeImportChoice choiceCopy = _themeChoice;
-                UiLang langCopy = _lang;
-
-                string applied = null;
-                int addedDeps = 0;
-                await Task.Run(delegate
-                {
-                    applied = CoreEngine.ApplyVisualStudioLive(cur, choiceCopy, langCopy);
-                    addedDeps = CoreEngine.EnsureThemeSupportInstalled(cur, langCopy, delegate(int pct, string msg)
-                    {
-                        BeginInvoke((Action)delegate
-                        {
-                            _progress.Value = pct;
-                            _lblProgressText.Text = msg;
-                        });
-                    });
-                });
-
-                _themeChoice = new ThemeImportChoice
-                {
-                    Kind = ThemeImportKind.None,
-                    FilePath = null,
-                    AccentHex = ColorToHex(_pickedAccent),
-                    DimPercent = _dimPercent,
-                    PanelPercent = _panelPercent
-                };
-                SetBusy(false);
-                UpdateThemeLabel();
-                bool running = CoreEngine.IsDiscordRunning(cur);
-                string depNote = addedDeps > 0
-                    ? (zh ? "（已自動補齊背景引擎與 /bg 調色盤）" : " (auto-installed theme engine & /bg)")
-                    : "";
-                _lblProgressText.Text = zh
-                    ? (running
-                        ? "已儲存：" + applied + depNote + "，重開 Discord 生效"
-                        : "已套用：" + applied + depNote)
-                    : (running
-                        ? "Saved: " + applied + depNote + " — restart Discord"
-                        : "Applied: " + applied + depNote);
-            }
-            catch (Exception ex)
-            {
-                SetBusy(false);
-                MessageBox.Show(
-                    this,
-                    (zh ? "套用失敗：\n" : "Failed to apply:\n") + CoreEngine.FormatFriendlyError(ex, _lang),
-                    Text,
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
-            }
         }
 
         private void BrowseDiscordFolder()
@@ -5999,86 +5300,6 @@ namespace EmberInstaller
             }
         }
 
-        private void ClearWallpaperAction()
-        {
-            var cur = SelectedInstall();
-            bool zh = (_lang == UiLang.ZhTW);
-            _themeChoice = new ThemeImportChoice
-            {
-                Kind = ThemeImportKind.None,
-                FilePath = null,
-                AccentHex = ColorToHex(_pickedAccent),
-                DimPercent = _dimPercent,
-                PanelPercent = _panelPercent
-            };
-            LoadPreviewImage(null);
-            if (cur != null && !string.IsNullOrEmpty(CoreEngine.GetActiveThemeFile(cur)))
-            {
-                var ans = MessageBox.Show(
-                    this,
-                    zh ? "確定要清除目前套用的背景並恢復原版外觀？" : "Clear the active background and restore Discord's default look?",
-                    Text,
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Question);
-                if (ans == DialogResult.Yes)
-                {
-                    CoreEngine.ClearActiveThemeLive(cur);
-                    bool running = Process.GetProcessesByName("Discord").Length > 0;
-                    _lblProgressText.Text = zh
-                        ? (running ? "已清除背景設定（重開 Discord 生效）。" : "已恢復原版外觀。")
-                        : (running ? "Background cleared (restart Discord to take effect)." : "Restored default appearance.");
-                }
-            }
-            UpdateThemeLabel();
-        }
-
-        private void UpdateThemeLabel()
-        {
-            bool zh = (_lang == UiLang.ZhTW);
-            var cur = SelectedInstall();
-
-            if (_themeChoice != null && _themeChoice.Kind != ThemeImportKind.None && !string.IsNullOrEmpty(_themeChoice.FilePath))
-            {
-                _previewBox.OverlayText = Path.GetFileName(_themeChoice.FilePath);
-                _previewBox.Invalidate();
-                return;
-            }
-
-            string existing = CoreEngine.GetActiveThemeFile(cur);
-            if (!string.IsNullOrEmpty(existing))
-            {
-                _previewBox.OverlayText = existing.Replace(".theme.css", "");
-                if (_previewImage == null && cur != null)
-                {
-                    try
-                    {
-                        string themePath = Path.Combine(cur.SunbirdHome, "themes", existing);
-                        if (File.Exists(themePath))
-                        {
-                            string css = File.ReadAllText(themePath, Encoding.UTF8);
-                            var m = Regex.Match(css, @"@image\s+([^\r\n;]+)", RegexOptions.IgnoreCase);
-                            if (m.Success)
-                            {
-                                string imgName = m.Groups[1].Value.Trim().Trim('\'', '"');
-                                if (!string.IsNullOrEmpty(imgName) && imgName.IndexOf("..", StringComparison.Ordinal) < 0 &&
-                                    imgName.IndexOf('\\') < 0 && imgName.IndexOf('/') < 0)
-                                {
-                                    string imgFull = Path.Combine(cur.SunbirdHome, "themes", imgName);
-                                    if (File.Exists(imgFull)) LoadPreviewImage(imgFull);
-                                }
-                            }
-                        }
-                    }
-                    catch { }
-                }
-            }
-            else
-            {
-                _previewBox.OverlayText = zh ? "原版外觀" : "Default";
-            }
-            _previewBox.Invalidate();
-        }
-
         private DiscordInstall SelectedInstall()
         {
             if (_installs.Count == 0) return null;
@@ -6114,24 +5335,18 @@ namespace EmberInstaller
             Text = "Ember";
             _lblTitle.Text = "Ember";
             _lblSubtitle.Text = zh
-                ? "Discord Phoenix 插件與主題"
-                : "Plugins & themes for Discord Phoenix";
+                ? "Discord Phoenix 插件安裝器（安裝後所有設定皆在 Discord 內操作）"
+                : "Discord Phoenix installer (all controls live inside Discord)";
             _btnLang.Text = zh ? "中文" : "EN";
 
             _lblStatusHeader.Text = "Discord";
-            _lblThemeHeader.Text = zh ? "背景與外觀" : "Appearance";
-            _btnPickImage.Text = zh ? "選擇圖片…" : "Image...";
-            _btnPickColor.Text = zh ? "調色盤…" : "Color...";
-            _lblDimTitle.Text = zh ? "背景暗度" : "Dim";
-            _lblPanelTitle.Text = zh ? "頻道與框體暗度" : "Box Opacity";
-            _btnApplyBgLive.Text = zh ? "儲存外觀" : "Save Look";
-            _btnPickCss.Text = zh ? "匯入主題檔…" : "Import Theme...";
-            _btnClearTheme.Text = zh ? "清除" : "Clear";
-
-            _lblOptionsHeader.Text = zh ? "附加選項" : "Options";
+            _lblOptionsHeader.Text = zh ? "Discord 內建外觀工具" : "In-Discord Appearance Studio";
             _chkPlugins.Text = zh
-                ? "同時安裝外觀調色盤（/bg；預設不預裝任何插件，請於商店自選）"
-                : "Include appearance palette (/bg; default installs no extra plugins)";
+                ? "啟用內建背景選圖與調色盤（/bg、/wallpaper；不預裝其他插件）"
+                : "Enable in-Discord wallpaper picker & color studio (/bg, /wallpaper)";
+            _lblOptionsHint.Text = zh
+                ? "裝完即可關閉此視窗，背景圖、調色盤與插件商店全部在 Discord 裡操作。"
+                : "Pick wallpapers, colors & plugins in Discord — no need to reopen Ember.exe.";
 
             _btnInstall.Text = zh ? "安裝 / 更新" : "Install / Update";
             _btnRepair.Text = zh ? "修復" : "Repair";
@@ -6141,8 +5356,8 @@ namespace EmberInstaller
             _lnkDiagnose.Text = zh ? "疑難排解" : "Diagnose";
             _lnkOpenFolder.Text = zh ? "設定資料夾" : "Open Folder";
             _lblFooterTip.Text = zh
-                ? "於 Discord「Ember 設定 → 插件商店」自由選裝插件。"
-                : "Install plugins in Discord -> Sunbird -> Plugin Catalog.";
+                ? "於 Discord 頂部調色盤或 /bg 調整外觀，商店可自由裝插件。"
+                : "Use top palette icon or /bg inside Discord.";
 
             if (!_busy && _progress.Value == 0)
             {
@@ -6150,7 +5365,6 @@ namespace EmberInstaller
             }
 
             UpdateStatusText();
-            UpdateThemeLabel();
         }
 
         private void UpdateStatusText()
@@ -6180,8 +5394,8 @@ namespace EmberInstaller
                 if (installed)
                 {
                     _lblModState.Text = zh
-                        ? "已安裝（正常開啟與重開機自動載入）"
-                        : "Installed (loads automatically on launch & reboot)";
+                        ? "已安裝（正常開啟、Discord 更新與重開機自動保留）"
+                        : "Installed (persists across launches, updates & reboots)";
                     _lblModState.ForeColor = AccentEmberHover;
                 }
                 else
@@ -6198,9 +5412,7 @@ namespace EmberInstaller
             _btnRepair.Enabled = canAct;
             _btnUninstall.Enabled = !_busy && hasRemnant;
             _btnLaunch.Enabled = !_busy && cur != null;
-            _btnApplyBgLive.Enabled = !_busy && installed;
             _lnkOpenFolder.Visible = cur != null && Directory.Exists(cur.SunbirdHome);
-            UpdateThemeLabel();
         }
 
         private void SetBusy(bool busy)
@@ -6209,12 +5421,6 @@ namespace EmberInstaller
             _chkPlugins.Enabled = !busy;
             _btnBrowseDiscord.Enabled = !busy;
             _lnkDiagnose.Enabled = !busy;
-            _btnPickImage.Enabled = !busy;
-            _btnPickColor.Enabled = !busy;
-            _btnPickCss.Enabled = !busy;
-            _btnClearTheme.Enabled = !busy;
-            _sliderDim.Enabled = !busy;
-            _sliderPanel.Enabled = !busy;
             _btnLang.Enabled = !busy;
             UpdateStatusText();
         }
@@ -6239,11 +5445,7 @@ namespace EmberInstaller
                 CoreEngine.CloseDiscordProcesses(cur);
             }
 
-            _themeChoice.AccentHex = ColorToHex(_pickedAccent);
-            _themeChoice.DimPercent = _dimPercent;
-            _themeChoice.PanelPercent = _panelPercent;
-            ThemeImportChoice themeChoice = _themeChoice;
-            bool wantPlugins = _chkPlugins.Checked;
+            bool wantAppearance = _chkPlugins.Checked;
             UiLang lang = _lang;
 
             SetBusy(true);
@@ -6253,7 +5455,7 @@ namespace EmberInstaller
             {
                 await Task.Run(delegate
                 {
-                    CoreEngine.Install(cur, themeChoice, wantPlugins, repair, lang,
+                    CoreEngine.Install(cur, ThemeImportChoice.Empty(), wantAppearance, repair, lang,
                         delegate(int pct, string msg)
                         {
                             BeginInvoke((Action)delegate
@@ -6264,11 +5466,6 @@ namespace EmberInstaller
                         });
                 });
 
-                _themeChoice = ThemeImportChoice.Empty();
-                _themeChoice.AccentHex = ColorToHex(_pickedAccent);
-                _themeChoice.DimPercent = _dimPercent;
-                _themeChoice.PanelPercent = _panelPercent;
-                LoadPreviewImage(null);
                 RefreshDetection();
                 SetBusy(false);
 
@@ -6288,17 +5485,18 @@ namespace EmberInstaller
                     }
                 }
 
-                bool hasTheme = !string.IsNullOrEmpty(CoreEngine.GetActiveThemeFile(cur));
-                bool hasPalette = wantPlugins || hasTheme;
+                bool hasPalette = wantAppearance || !string.IsNullOrEmpty(CoreEngine.GetActiveThemeFile(cur));
                 string doneMsg = zh
-                    ? "安裝完成！現在可直接開啟原本的 Discord。\n\n" +
-                      "• 使用者設定 → Ember 設定 → 插件商店：自由挑選安裝需要的插件。\n" +
-                      (hasTheme ? "• 首次使用背景圖請點一次「Allow Native Code」。\n" : "") +
-                      (hasPalette ? "• 上方調色盤圖示或 /bg：即時調整配色、背景暗度與頻道框體。" : "")
-                    : "Installation complete! Launch Discord normally.\n\n" +
-                      "• User Settings -> Sunbird -> Plugin Catalog: install any plugins you want.\n" +
-                      (hasTheme ? "• Click \"Allow Native Code\" once on first launch for wallpapers.\n" : "") +
-                      (hasPalette ? "• Top palette icon or /bg: adjust colors, dimness & UI boxes." : "");
+                    ? "安裝完成！之後直接開啟 Discord 即可，不需再開 Ember.exe。\n\n" +
+                      (hasPalette
+                          ? "• 頂部調色盤圖示或輸入 /bg、/wallpaper：直接在 Discord 內選擇背景圖片、調色盤與頻道框體透明度（首次請點一次 Allow Native Code）。\n"
+                          : "") +
+                      "• 使用者設定 → Ember 設定 → 插件商店：自由挑選安裝任何插件。"
+                    : "Installation complete! Launch Discord normally — no need to reopen Ember.exe.\n\n" +
+                      (hasPalette
+                          ? "• Top palette icon or /bg, /wallpaper: pick background images, colors & UI box opacity right inside Discord (click Allow Native Code once).\n"
+                          : "") +
+                      "• User Settings -> Sunbird -> Plugin Catalog: install any plugins you want.";
                 MessageBox.Show(this, doneMsg, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
@@ -6353,8 +5551,6 @@ namespace EmberInstaller
                     });
                 });
 
-                _themeChoice = ThemeImportChoice.Empty();
-                LoadPreviewImage(null);
                 RefreshDetection();
                 SetBusy(false);
                 MessageBox.Show(

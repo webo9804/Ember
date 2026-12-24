@@ -1,7 +1,7 @@
 # Ember
 
-Discord Phoenix（Rust 版）的一鍵插件與主題安裝工具（支援**繁體中文 / English**）。
-直接將插件引擎寫入 Discord 主程式，安裝完成後即可關閉安裝器，重開機或點原本的 Discord 圖示都會自動生效。
+Discord Phoenix（Rust 版）的一鍵插件安裝工具（支援**繁體中文 / English**）。
+安裝完成後即可關閉 `Ember.exe`，**所有背景選圖、調色盤、框體透明度與插件商店全部直接在 Discord 內部操作**，不需開任何額外視窗；重開機與 Discord 自動更新後也會持續生效。
 
 > 下載方式：前往右側 **[Releases](../../releases/latest)** 下載 **`Ember.exe`** 直接執行即可（Windows 10 / 11 x64，單檔免安裝其他環境）。
 
@@ -10,10 +10,10 @@ Discord Phoenix（Rust 版）的一鍵插件與主題安裝工具（支援**繁�
 ## 快速開始
 
 1. 下載並執行 **`Ember.exe`**，選擇語言（**繁體中文 / English**）。
-2. （選用）若想自訂背景，可在 **背景與外觀** 選取圖片、配色、背景暗度與頻道／介面框體透明度（套用時若缺少背景相依插件會**自動補裝**）。
-3. 點擊 **安裝 / 更新**，完成後直接開啟原本的 Discord 即可。
+2. 點擊 **安裝 / 更新**，完成後直接關閉安裝器、開啟原本的 Discord 即可。
 
-- **預設不預裝多餘插件**：與一般原版相同，請自行在 Discord 內的 **使用者設定 → Ember 設定 → 插件商店** 挑選想安裝的插件。
+- **全部在 Discord 內操作**：裝完之後不用再打開 `Ember.exe`。
+- **預設不預裝多餘插件**：與一般原版相同，僅提供內建外觀工具（可取消勾選），其他插件請於 Discord 內的 **使用者設定 → Ember 設定 → 插件商店** 自由選裝。
 - 若 Discord 安裝在非預設路徑，可點擊上方卡片右側的 **手動選擇…** 指定安裝資料夾。
 - 遇到任何問題時，點擊視窗右下角的 **疑難排解** 即可一鍵檢查並自動修復常見異常。
 
@@ -21,8 +21,14 @@ Discord Phoenix（Rust 版）的一鍵插件與主題安裝工具（支援**繁�
 
 ## Discord 內操作
 
-- **插件與主題**：**使用者設定 → Ember 設定**（`一般設定` / `插件管理` / `外觀主題` / `插件商店` / `檢查更新`），所有插件與設定由使用者自行安裝與開關。
-- **外觀調色盤（選用）**：有啟用背景或外觀調色盤時，可點上方工具列的**調色盤圖示**或輸入 **`/bg`** 即時調整配色、背景暗度與頻道／介面框體透明度。
+- **選背景圖片與匯入主題（100% 在 Discord 內）**：
+  - 點頂部工具列的 **調色盤圖示** 或輸入 **`/bg`** → 點 **「選擇背景圖片 / 匯入主題…」**（或直接輸入 **`/wallpaper`**）。
+  - 支援本機 **PNG / JPG / BMP** 圖片（自動壓縮優化超大圖檔以降低顯存與啟動延遲）與 **`.theme.css`** 主題檔，選完立即套用，**不需重開 Discord**。
+  - 首次使用選圖元件時，Discord 會跳出原生安全確認，點一次 **Allow Native Code** 即可（開源原始碼見 [`native/ember-wallpaper/ember_wallpaper.cpp`](native/ember-wallpaper/ember_wallpaper.cpp)，由 GitHub Actions 公開編譯並以 SHA-256 鎖定）。
+- **調色盤與頻道／介面框體**：
+  - **`/bg` 浮動面板**：12 組常用色、自訂 `#RRGGBB` 色碼輸入、色相／飽和度／明度滑桿、**背景暗度**、**頻道與介面框透明度**、**邊緣微光**、**色調融合**與一鍵恢復原版。
+  - **插件設定頁（使用者設定 → Ember 設定 → 插件管理 → `ember-theme`）**：內建 Discord 原生全彩調色盤（Color Picker）與全部滑桿，即使未套用背景圖，自訂配色與框體透明度也會自動記憶並在重開 Discord 後保留。
+- **插件商店與管理**：**使用者設定 → Ember 設定**（`一般設定` / `插件管理` / `外觀主題` / `插件商店` / `檢查更新`）。
 
 ---
 
@@ -35,9 +41,9 @@ Discord Phoenix（Rust 版）的一鍵插件與主題安裝工具（支援**繁�
 - Ember 僅支援 **Discord Phoenix（Rust 新版，資料夾為 `phoenix-2.0.xxxxxx`）**，不支援舊版 Electron Discord（`app-1.0.xxxx`；舊版請繼續使用 Vencord）。
 - 若已安裝 Discord Phoenix 但在自訂磁碟／路徑，請點擊安裝器內的 **手動選擇…** 指向 `Discord` 或 `phoenix-2.0.xxxxxx` 資料夾。
 
-### 3. 背景圖片沒有顯示，或輸入 `/bg` 沒反應
-- **首次使用背景圖**：開啟 Discord 後須點選一次 **Allow Native Code** 提示，背景渲染引擎才會啟動。
-- **缺少背景相依元件**：點擊安裝器右下角 **疑難排解**（或直接點一次 **儲存外觀**），Ember 會自動偵測並補裝缺少的 `desktop-themes.wasm`、`shader-background.wasm` 與 `ember-theme.js`，重開 Discord 即可顯示。
+### 3. 背景圖片沒有顯示，或點「選擇背景圖片」提示需要權限
+- **原生元件授權**：首次在 Discord 內使用背景渲染（`shader-background`）或內建選圖（`ember-theme`）時，須點選一次 **Allow Native Code** 確認；若先前誤按了 Not Now，可至 **使用者設定 → Ember 設定 → 插件管理** 找到對應插件重新允許。
+- **缺少背景相依元件**：點擊安裝器右下角 **疑難排解**，Ember 會自動偵測並補裝缺少的 `desktop-themes.wasm`、`shader-background.wasm` 與 `ember-theme.js`。
 
 ### 4. Discord 自動更新或重開機後會失效嗎？
 Ember 內建**更新與重開機自動防護（`EmberAuto.exe`）**，會自動將引擎安全快取於 `sunbird\cache\`（Discord 更新不會刪除該目錄），並在開機啟動或點擊 Discord 圖示時偵測新版 `phoenix-2.0.xxxxxx` 資料夾、於約 `0.1 秒`內離線自動重新套用，不需每次手動重裝。
@@ -53,23 +59,24 @@ Ember 內建**更新與重開機自動防護（`EmberAuto.exe`）**，會自動�
 ### 7. 其他已知限制
 - **語音降噪**：因主程式寫入插件後會移除 Discord 官方數位簽章，內建 Krisp 降噪會自動改用「標準」降噪；執行「移除」後即完整恢復原廠簽章與 Krisp。
 - **插件商店搜尋**：商店與插件管理卡片已中文化，右上角搜尋框目前比對英文原名。
-- **即時調色**：Discord 開著時，在 `Ember.exe` 修改顏色／背景會儲存並於下次重開生效；想即時邊拉邊看請使用 Discord 內的 `/bg` 或調色盤圖示。
 
 ---
 
 ## 完整移除
 
-執行 **`Ember.exe`** → 點擊 **移除**，即可完整還原原始 Discord 主程式（含官方數位簽章）並清除插件與主題，不影響帳號登入。
+執行 **`Ember.exe`** → 點擊 **移除**，即可完整還原原始 Discord 主程式（含官方數位簽章）、還原捷徑與開機啟動項目並清除插件與主題，不影響帳號登入。
 
 ---
 
 ## 自行編譯（Windows x64）
 
-不需安裝 Visual Studio 或 .NET SDK，使用 Windows 內建的 .NET Framework 4.x 編譯器即可建置：
+不需安裝 Visual Studio 或 .NET SDK，使用 Windows 內建的 .NET Framework 4.x 編譯器即可建置安裝器：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\installer\build.ps1
 ```
+
+內建選圖原生元件 `ember-wallpaper-windows-x86_64.dll` 由 [`.github/workflows/build-native.yml`](.github/workflows/build-native.yml) 使用官方 MSVC x64 環境自動編譯。
 
 ## 授權與致謝
 
