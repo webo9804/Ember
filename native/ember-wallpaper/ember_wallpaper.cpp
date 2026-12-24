@@ -70,11 +70,17 @@ static std::string json_get_str(const std::string& json, const char* key, const 
     if (p == std::string::npos) return def;
     p = json.find(':', p + pat.size());
     if (p == std::string::npos) return def;
-    p = json.find('"', p + 1);
-    if (p == std::string::npos) return def;
-    size_t e = json.find('"', p + 1);
-    if (e == std::string::npos) return def;
-    return json.substr(p + 1, e - p - 1);
+    p++;
+    while (p < json.size() && (json[p] == ' ' || json[p] == '\t' || json[p] == '\r' || json[p] == '\n')) p++;
+    if (p >= json.size()) return def;
+    if (json[p] == '"') {
+        size_t e = json.find('"', p + 1);
+        if (e == std::string::npos) return def;
+        return json.substr(p + 1, e - p - 1);
+    }
+    size_t e = p;
+    while (e < json.size() && json[e] != ',' && json[e] != '}' && json[e] != ' ' && json[e] != '\r' && json[e] != '\n') e++;
+    return (e > p) ? json.substr(p, e - p) : def;
 }
 
 static std::string sanitize_hex(const std::string& raw) {
@@ -309,14 +315,14 @@ static DWORD WINAPI pick_worker(LPVOID param) {
         WCHAR file_buf[4096] = { 0 };
         OPENFILENAMEW ofn = { 0 };
         ofn.lStructSize = sizeof(ofn);
-        ofn.hwndOwner = GetForegroundWindow();
+        ofn.hwndOwner = nullptr;
         ofn.lpstrFile = file_buf;
         ofn.nMaxFile = (DWORD)(sizeof(file_buf) / sizeof(WCHAR));
         ofn.lpstrFilter = is_en
-            ? L"Images (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0All Files (*.*)\0*.*\0"
-            : L"圖片檔 (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0所有檔案 (*.*)\0*.*\0";
+            ? L"Images (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0Theme CSS (*.theme.css;*.css)\0*.theme.css;*.css\0All Files (*.*)\0*.*\0"
+            : L"背景圖片 (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0主題檔 (*.theme.css;*.css)\0*.theme.css;*.css\0所有檔案 (*.*)\0*.*\0";
         ofn.nFilterIndex = 1;
-        ofn.lpstrTitle = is_en ? L"Ember - Select Background Image" : L"Ember - 選擇背景圖片";
+        ofn.lpstrTitle = is_en ? L"Ember - Select Background Image or Theme" : L"Ember - 選擇背景圖片或主題檔";
         ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
 
         if (!GetOpenFileNameW(&ofn)) {
@@ -340,14 +346,14 @@ static DWORD WINAPI pick_worker(LPVOID param) {
         // Read original file bytes to inspect format & size
         HANDLE hf = CreateFileW(file_buf, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (hf == INVALID_HANDLE_VALUE) {
-            result = "ERR:Cannot open selected image";
+            result = "ERR:Cannot open selected file";
             break;
         }
         LARGE_INTEGER fsz = { 0 };
         GetFileSizeEx(hf, &fsz);
         if (fsz.QuadPart <= 0 || fsz.QuadPart > 64LL * 1024 * 1024) {
             CloseHandle(hf);
-            result = "ERR:Image too large (max 64 MB)";
+            result = "ERR:File too large (max 64 MB)";
             break;
         }
         std::vector<uint8_t> raw((size_t)fsz.QuadPart);
@@ -355,7 +361,32 @@ static DWORD WINAPI pick_worker(LPVOID param) {
         BOOL rd_ok = ReadFile(hf, raw.data(), (DWORD)raw.size(), &rd, nullptr) && rd == (DWORD)raw.size();
         CloseHandle(hf);
         if (!rd_ok) {
-            result = "ERR:Failed reading image";
+            result = "ERR:Failed reading file";
+            break;
+        }
+
+        // Check if user selected a .theme.css / .css file to import directly
+        std::wstring chosen_w(file_buf);
+        std::wstring lower_w = chosen_w;
+        for (WCHAR& ch : lower_w) { if (ch >= L'A' && ch <= L'Z') ch = (WCHAR)(ch - L'A' + L'a'); }
+        if (lower_w.size() >= 4 && lower_w.compare(lower_w.size() - 4, 4, L".css") == 0) {
+            if (raw.size() > 4 * 1024 * 1024) {
+                result = "ERR:Theme CSS too large (max 4 MB)";
+                break;
+            }
+            size_t slash = chosen_w.find_last_of(L"\\/");
+            std::wstring fname_w = (slash == std::wstring::npos) ? chosen_w : chosen_w.substr(slash + 1);
+            std::wstring lower_fn = fname_w;
+            for (WCHAR& ch : lower_fn) { if (ch >= L'A' && ch <= L'Z') ch = (WCHAR)(ch - L'A' + L'a'); }
+            if (lower_fn.size() < 10 || lower_fn.compare(lower_fn.size() - 10, 10, L".theme.css") != 0) {
+                fname_w = fname_w.substr(0, fname_w.size() - 4) + L".theme.css";
+            }
+            std::wstring dst_css = themes_dir + L"\\" + fname_w;
+            if (!write_file_atomic(dst_css, raw.data(), raw.size())) {
+                result = "ERR:Failed to import theme file";
+                break;
+            }
+            result = "DONE:" + wide_to_utf8(fname_w);
             break;
         }
 
@@ -443,33 +474,19 @@ static DWORD WINAPI pick_worker(LPVOID param) {
             break;
         }
 
-        // Write image atomically with unique timestamp suffix so shader-background reloads fresh bytes immediately
+        // Write new image atomically FIRST, then CSS, then clean up older ember-bg-* files
         ULONGLONG ts = GetTickCount64();
         char img_name_buf[64];
         snprintf(img_name_buf, sizeof(img_name_buf), "ember-bg-%llu%s", (unsigned long long)ts, out_ext.c_str());
         std::string img_name(img_name_buf);
-
-        // Clean up older ember-bg-* images so themes/ never accumulates stale files
-        WIN32_FIND_DATAW fd;
-        std::wstring glob = themes_dir + L"\\ember-bg-*";
-        HANDLE hf_find = FindFirstFileW(glob.c_str(), &fd);
-        if (hf_find != INVALID_HANDLE_VALUE) {
-            do {
-                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-                    DeleteFileW((themes_dir + L"\\" + fd.cFileName).c_str());
-                }
-            } while (FindNextFileW(hf_find, &fd));
-            FindClose(hf_find);
-        }
-
-        std::wstring img_path = themes_dir + L"\\" + utf8_to_wide(img_name);
+        std::wstring img_name_w = utf8_to_wide(img_name);
+        std::wstring img_path = themes_dir + L"\\" + img_name_w;
         if (!write_file_atomic(img_path, final_bytes.data(), final_bytes.size())) {
             result = "ERR:Failed to save wallpaper into themes folder";
             break;
         }
 
         // Build display name from chosen file stem
-        std::wstring chosen_w(file_buf);
         size_t slash = chosen_w.find_last_of(L"\\/");
         std::wstring stem_w = (slash == std::wstring::npos) ? chosen_w : chosen_w.substr(slash + 1);
         size_t dot = stem_w.find_last_of(L'.');
@@ -493,6 +510,19 @@ static DWORD WINAPI pick_worker(LPVOID param) {
         if (!write_file_atomic(css_path, css.data(), css.size())) {
             result = "ERR:Failed to write EmberWallpaper.theme.css";
             break;
+        }
+
+        // Clean up older ember-bg-* images AFTER new CSS is safely in place
+        WIN32_FIND_DATAW fd;
+        std::wstring glob = themes_dir + L"\\ember-bg-*";
+        HANDLE hf_find = FindFirstFileW(glob.c_str(), &fd);
+        if (hf_find != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && img_name_w != fd.cFileName) {
+                    DeleteFileW((themes_dir + L"\\" + fd.cFileName).c_str());
+                }
+            } while (FindNextFileW(hf_find, &fd));
+            FindClose(hf_find);
         }
 
         result = "DONE:EmberWallpaper.theme.css";
