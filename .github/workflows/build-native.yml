@@ -1,0 +1,45 @@
+name: Build Ember Native Wallpaper Helper
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'native/ember-wallpaper/**'
+      - '.github/workflows/build-native.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-win64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup MSVC x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Compile ember-wallpaper-windows-x86_64.dll
+        shell: cmd
+        run: |
+          cl /nologo /O2 /MT /EHsc /utf-8 /LD native\ember-wallpaper\ember_wallpaper.cpp /Fe:ember-wallpaper-windows-x86_64.dll /link comdlg32.lib gdiplus.lib ole32.lib user32.lib
+
+      - name: Verify exports & compute SHA-256
+        shell: pwsh
+        run: |
+          $fi = Get-Item .\ember-wallpaper-windows-x86_64.dll
+          $hash = (Get-FileHash $fi.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "DLL_SIZE=$($fi.Length)"
+          Write-Host "DLL_SHA256=$hash"
+          Set-Content -Path .\ember-wallpaper-windows-x86_64.dll.sha256 -Value $hash -NoNewline
+          dumpbin /exports .\ember-wallpaper-windows-x86_64.dll
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ember-wallpaper-win64
+          path: |
+            ember-wallpaper-windows-x86_64.dll
+            ember-wallpaper-windows-x86_64.dll.sha256
