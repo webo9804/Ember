@@ -1,5 +1,5 @@
 // @description {{DESC:Ember 內建背景圖片上傳與外觀調色盤：在 Discord 內直接上傳本機背景圖片（PNG/JPG/BMP）、調色盤、背景暗度與頻道框體（/bg、/wallpaper）|Ember Appearance: in-Discord wallpaper image uploader, color palette, dimness & UI box opacity (/bg, /wallpaper)}}
-// @version 2.3.10
+// @version 2.3.11
 // @author Ember
 // @permissions native
 
@@ -7,7 +7,7 @@ const EMBER_LANG = "{{LANG}}";
 const IS_EN = EMBER_LANG === "en";
 
 const WALLPAPER_DLL_URL =
-  "https://github.com/webo9804/Ember/releases/download/v2.3.10/ember-wallpaper-windows-x86_64.dll";
+  "https://github.com/webo9804/Ember/releases/download/v2.3.11/ember-wallpaper-windows-x86_64.dll";
 const WALLPAPER_DLL_SHA256 =
   "7aba22b530ac5e29800a034cb74a0e2d28db9ab89a33cb06ac6e3c8a1c788fcf";
 

@@ -18,6 +18,16 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: AssemblyTitle("Ember")]
+[assembly: AssemblyDescription("Open-source Discord Phoenix plugin and appearance installer (EUPL-1.2)")]
+[assembly: AssemblyCompany("Ember Contributors")]
+[assembly: AssemblyProduct("Ember for Discord Phoenix")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 Ember Contributors")]
+[assembly: AssemblyVersion("2.3.11.0")]
+[assembly: AssemblyFileVersion("2.3.11.0")]
+[assembly: AssemblyInformationalVersion("2.3.11")]
+[assembly: ComVisible(false)]
+
 namespace EmberInstaller
 {
     internal static class Program
@@ -73,6 +83,7 @@ namespace EmberInstaller
                     var target = installs[0];
                     bool repair = false;
                     bool withTheme = true;
+                    bool withAutoGuard = false;
                     UiLang cliLang = UiLang.ZhTW;
                     for (int i = 1; i < args.Length; i++)
                     {
@@ -87,6 +98,10 @@ namespace EmberInstaller
                         else if (string.Equals(args[i], "--no-theme", StringComparison.OrdinalIgnoreCase))
                         {
                             withTheme = false;
+                        }
+                        else if (string.Equals(args[i], "--with-auto-guard", StringComparison.OrdinalIgnoreCase))
+                        {
+                            withAutoGuard = true;
                         }
                         else if (string.Equals(args[i], "--en", StringComparison.OrdinalIgnoreCase))
                         {
@@ -105,7 +120,7 @@ namespace EmberInstaller
                     CoreEngine.Install(target, ThemeImportChoice.Empty(), withTheme, repair, cliLang, delegate(int pct, string msg)
                     {
                         Console.WriteLine("[{0}%] {1}", pct, msg);
-                    });
+                    }, withAutoGuard);
                     Console.WriteLine("INSTALL_CLI_OK APP=" + target.AppDir + " PATCHED=" + PePatcher.IsPatched(target.ExePath));
                     return 0;
                 }
@@ -2510,20 +2525,19 @@ namespace EmberInstaller
                     sb.AppendLine(zh ? "[OK] 外觀主題：原版外觀（無缺失元件）" : "[OK] Theme: Default (no missing components)");
                 }
 
-                // Check update/reboot persistent auto-guard
+                // Check optional update auto-guard (general reboots always auto-load Ember without EmberAuto.exe!)
                 bool guardOk = IsAutoGuardInstalled(install);
-                if (!guardOk && IsInstalled(install))
+                if (guardOk)
                 {
-                    hasAutoFixableIssues = true;
                     sb.AppendLine(zh
-                        ? "[!] 自動重套防護：尚未啟用（Discord 更新或重開機後可能失效，可一鍵修復）"
-                        : "[!] Update/Reboot Auto-Guard: Not installed (auto-fixable)");
+                        ? "[OK] 自動重套防護：已啟用（Discord 更新版本後會自動重新套用）"
+                        : "[OK] Update Auto-Guard: Active (re-patches automatically after Discord updates)");
                 }
-                else if (guardOk)
+                else if (IsInstalled(install))
                 {
                     sb.AppendLine(zh
-                        ? "[OK] 自動重套防護：已啟用（Discord 更新與重開機自動保留插件）"
-                        : "[OK] Update/Reboot Auto-Guard: Active (survives Discord updates & reboots)");
+                        ? "[INFO] 自動重套防護：未啟用（預設關閉以降低防毒誤報；一般重開機照常自動載入，若日後 Discord 更新版本，重開 Ember.exe 點修復即可）"
+                        : "[INFO] Update Auto-Guard: Off (default to avoid AV false positives; normal reboots still load Ember automatically)");
                 }
             }
 
@@ -2591,8 +2605,8 @@ namespace EmberInstaller
                 EnsurePluginsEnabled(install, "desktop-themes", "shader-background", "ember-theme");
                 EnsureThemeSupportInstalled(install, lang, report);
             }
-            // 4. Ensure persistent update/reboot auto-guard is installed
-            if (IsInstalled(install))
+            // 4. Only refresh persistent auto-guard if the user already opted into it (avoid triggering AV heuristics)
+            if (IsInstalled(install) && IsAutoGuardInstalled(install))
             {
                 InstallPersistentAutoGuard(install);
             }
@@ -5815,7 +5829,8 @@ namespace EmberInstaller
             bool installPlugins,
             bool repair,
             UiLang lang,
-            Action<int, string> report)
+            Action<int, string> report,
+            bool installAutoGuard = false)
         {
             bool zh = (lang == UiLang.ZhTW);
             report(5, zh ? "正在連線確認適用版本…" : "Checking matching engine version...");
@@ -6144,16 +6159,24 @@ namespace EmberInstaller
                 ImportCustomTheme(home, themeChoice, lang);
             }
 
-            // 7. Install persistent Update & Reboot Auto-Guard (EmberAuto.exe + Run key + Discord shortcuts)
-            //    so overnight Discord phoenix-2.0.xxxxxx auto-updates NEVER wipe Ember on reboot or launch!
-            report(94, zh ? "正在啟用更新與重開機自動防護…" : "Installing update & reboot auto-guard...");
-            InstallPersistentAutoGuard(install);
+            // 7. 僅在開拓者明確勾選時才部署更新自動重套防護（預設關閉，不自我複製也不改登錄檔／捷徑，大幅降低防毒誤報喔！）
+            if (installAutoGuard)
+            {
+                report(94, zh ? "正在啟用更新自動重套防護…" : "Installing update auto-guard...");
+                InstallPersistentAutoGuard(install);
+            }
+            else
+            {
+                report(94, zh ? "正在完成安裝（略過選用的自動重套，重開機照常生效）…" : "Finalizing clean install (reboots still auto-load Ember)...");
+            }
 
             // 8. Clean up obsolete separate shortcuts & old sunbird.exe folder
             report(97, zh ? "正在清理舊版殘留捷徑…" : "Cleaning up obsolete launcher remnants...");
             CleanupLegacyShortcutsAndLauncher();
 
-            report(100, zh ? "安裝完成！重開機與 Discord 自動更新後都會持續生效。" : "Done! Persists automatically across reboots and Discord updates.");
+            report(100, installAutoGuard
+                ? (zh ? "安裝完成！重開機與 Discord 自動更新後都會持續生效。" : "Done! Persists automatically across reboots and Discord updates.")
+                : (zh ? "安裝完成！重開機照常自動載入；若日後 Discord 更新版本再點修復即可。" : "Done! Normal reboots auto-load Ember; re-run Repair if Discord updates."));
         }
 
         private const string EmberRunValueName = "EmberAuto";
@@ -6576,7 +6599,7 @@ namespace EmberInstaller
                 }
             }
             catch { }
-            Install(target, ThemeImportChoice.Empty(), false, false, savedLang, delegate { });
+            Install(target, ThemeImportChoice.Empty(), false, false, savedLang, delegate { }, true);
             return true;
         }
 
@@ -7473,6 +7496,7 @@ namespace EmberInstaller
         private Panel _cardOptions;
         private Label _lblOptionsHeader;
         private CheckBox _chkPlugins;
+        private CheckBox _chkAutoGuard;
         private Label _lblOptionsHint;
 
         private FlatProgressBar _progress;
@@ -7494,7 +7518,7 @@ namespace EmberInstaller
         {
             _lang = initialLang;
             Text = "Ember";
-            ClientSize = new Size(500, 412);
+            ClientSize = new Size(500, 436);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -7718,8 +7742,8 @@ namespace EmberInstaller
             _lblOptionsHint = new Label { Visible = false };
             _chkPlugins = new CheckBox
             {
-                Location = new Point(26, 230),
-                Size = new Size(450, 22),
+                Location = new Point(26, 228),
+                Size = new Size(450, 24),
                 Checked = true,
                 ForeColor = TextPrimary,
                 BackColor = BgDark,
@@ -7727,10 +7751,22 @@ namespace EmberInstaller
             };
             Controls.Add(_chkPlugins);
 
+            // 預設關閉以避開自我複製／改登錄檔／改捷徑等高風險特徵，大幅降低防毒與防火牆攔截喔
+            _chkAutoGuard = new CheckBox
+            {
+                Location = new Point(26, 254),
+                Size = new Size(450, 24),
+                Checked = false,
+                ForeColor = TextMuted,
+                BackColor = BgDark,
+                UseMnemonic = false
+            };
+            Controls.Add(_chkAutoGuard);
+
             // 進度條與狀態提示
             _progress = new FlatProgressBar
             {
-                Location = new Point(24, 264),
+                Location = new Point(24, 286),
                 Size = new Size(452, 8),
                 Value = 0
             };
@@ -7738,7 +7774,7 @@ namespace EmberInstaller
 
             _lblProgressText = new Label
             {
-                Location = new Point(24, 278),
+                Location = new Point(24, 300),
                 Size = new Size(452, 20),
                 Font = new Font("Microsoft JhengHei UI", 8.8f, FontStyle.Regular),
                 ForeColor = TextMuted,
@@ -7749,7 +7785,7 @@ namespace EmberInstaller
             // 主要操作列（精簡為 3 顆清楚的按鈕）
             _btnInstall = new RoundedButton
             {
-                Location = new Point(24, 310),
+                Location = new Point(24, 332),
                 Size = new Size(214, 42),
                 Font = new Font("Microsoft JhengHei UI", 10.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(20, 14, 10),
@@ -7769,7 +7805,7 @@ namespace EmberInstaller
 
             _btnLaunch = new RoundedButton
             {
-                Location = new Point(248, 310),
+                Location = new Point(248, 332),
                 Size = new Size(124, 42),
                 Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Bold),
                 ForeColor = AccentEmberHover,
@@ -7783,7 +7819,7 @@ namespace EmberInstaller
 
             _btnUninstall = new RoundedButton
             {
-                Location = new Point(382, 310),
+                Location = new Point(382, 332),
                 Size = new Size(94, 42),
                 Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(255, 168, 178),
@@ -7798,7 +7834,7 @@ namespace EmberInstaller
             // 底部提示與連結
             _lblFooterTip = new Label
             {
-                Location = new Point(24, 372),
+                Location = new Point(24, 394),
                 Size = new Size(224, 20),
                 Font = new Font("Microsoft JhengHei UI", 8.2f, FontStyle.Regular),
                 ForeColor = TextMuted,
@@ -7809,7 +7845,7 @@ namespace EmberInstaller
 
             _lnkOptimize = new LinkLabel
             {
-                Location = new Point(250, 372),
+                Location = new Point(250, 394),
                 Size = new Size(72, 20),
                 TextAlign = ContentAlignment.MiddleRight,
                 LinkColor = Color.FromArgb(132, 232, 186),
@@ -7822,7 +7858,7 @@ namespace EmberInstaller
 
             _lnkDiagnose = new LinkLabel
             {
-                Location = new Point(324, 372),
+                Location = new Point(324, 394),
                 Size = new Size(72, 20),
                 TextAlign = ContentAlignment.MiddleRight,
                 LinkColor = AccentEmberHover,
@@ -7835,7 +7871,7 @@ namespace EmberInstaller
 
             _lnkOpenFolder = new LinkLabel
             {
-                Location = new Point(398, 372),
+                Location = new Point(398, 394),
                 Size = new Size(78, 20),
                 TextAlign = ContentAlignment.MiddleRight,
                 LinkColor = AccentEmberHover,
@@ -8084,9 +8120,12 @@ namespace EmberInstaller
             _chkPlugins.Text = zh
                 ? "安裝內建背景與調色盤工具（/bg、/wallpaper）"
                 : "Install wallpaper picker & color studio (/bg, /wallpaper)";
+            _chkAutoGuard.Text = zh
+                ? "Discord 更新後自動重套（選用，可能觸發防毒）"
+                : "Auto re-patch on Discord update (optional)";
 
             _btnUninstall.Text = zh ? "移除" : "Uninstall";
-            _btnLaunch.Text = zh ? "開啟 Discord" : "Launch Discord";
+            _btnLaunch.Text = zh ? "開啟 Discord" : "Open Discord";
             _btnBrowseDiscord.Text = zh ? "選擇…" : "Browse...";
             _btnUploadBg.Text = zh ? "上傳圖片…" : "Upload...";
             _btnClearBg.Text = zh ? "清除" : "Clear";
@@ -8138,9 +8177,10 @@ namespace EmberInstaller
 
                 if (installed)
                 {
-                    _lblModState.Text = zh
-                        ? "已安裝（自動保留，更新與重開機不失效）"
-                        : "Installed (persists across updates & reboots)";
+                    bool guardOn = CoreEngine.IsAutoGuardInstalled(cur);
+                    _lblModState.Text = guardOn
+                        ? (zh ? "已安裝（已啟用更新自動重套）" : "Installed (auto re-patch active)")
+                        : (zh ? "已安裝（重開機照常自動載入）" : "Installed (auto-loads on reboot)");
                     _lblModState.ForeColor = AccentEmberHover;
                 }
                 else
@@ -8196,13 +8236,13 @@ namespace EmberInstaller
             _lnkOptimize.Enabled = !_busy && cur != null;
             if (_lnkOpenFolder.Visible)
             {
-                _lnkOptimize.Location = new Point(250, 372);
-                _lnkDiagnose.Location = new Point(324, 372);
+                _lnkOptimize.Location = new Point(250, 394);
+                _lnkDiagnose.Location = new Point(324, 394);
             }
             else
             {
-                _lnkOptimize.Location = new Point(326, 372);
-                _lnkDiagnose.Location = new Point(400, 372);
+                _lnkOptimize.Location = new Point(326, 394);
+                _lnkDiagnose.Location = new Point(400, 394);
             }
         }
 
@@ -8326,6 +8366,7 @@ namespace EmberInstaller
         {
             _busy = busy;
             _chkPlugins.Enabled = !busy;
+            _chkAutoGuard.Enabled = !busy;
             _cmbInstalls.Enabled = !busy;
             _btnBrowseDiscord.Enabled = !busy;
             _btnUploadBg.Enabled = !busy;
@@ -8357,6 +8398,7 @@ namespace EmberInstaller
             }
 
             bool wantAppearance = _chkPlugins.Checked;
+            bool wantAutoGuard = _chkAutoGuard.Checked;
             var pendingTheme = _pendingThemeChoice ?? ThemeImportChoice.Empty();
             UiLang lang = _lang;
 
@@ -8380,7 +8422,8 @@ namespace EmberInstaller
                                 _progress.Value = pct;
                                 _lblProgressText.Text = msg;
                             });
-                        });
+                        },
+                        wantAutoGuard);
                 });
 
                 _pendingThemeChoice = null;

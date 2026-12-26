@@ -52,15 +52,17 @@ if (-not (Test-Path $icoPath)) {
   $pyIco | python - $icoPath
 }
 
-$outExe = Join-Path $ws 'Ember.exe'
-$srcCs  = Join-Path $PSScriptRoot 'EmberInstaller.cs'
-$resTpl = Join-Path $ws 'payload\themes\CustomBackground.template.css'
-$resJs0 = Join-Path $ws 'payload\plugins\ember-theme.js'
-$resPre = Join-Path $ws 'payload\plugins\plugin-preset.json'
+$outExe   = Join-Path $ws 'Ember.exe'
+$srcCs    = Join-Path $PSScriptRoot 'EmberInstaller.cs'
+$manifest = Join-Path $PSScriptRoot 'app.manifest'
+$resTpl   = Join-Path $ws 'payload\themes\CustomBackground.template.css'
+$resJs0   = Join-Path $ws 'payload\plugins\ember-theme.js'
+$resPre   = Join-Path $ws 'payload\plugins\plugin-preset.json'
 
 & $csc /nologo /target:winexe /platform:x64 /optimize+ /utf8output `
   "/out:$outExe" `
   "/win32icon:$icoPath" `
+  "/win32manifest:$manifest" `
   /r:System.dll `
   /r:System.Core.dll `
   /r:System.Drawing.dll `
