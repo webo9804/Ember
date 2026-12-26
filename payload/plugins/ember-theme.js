@@ -451,13 +451,45 @@ const studio = {
   cachedThemes: [],
   cachedParamMap: Object.create(null),
   lastAppliedAccent: "",
+  lastAppliedCss: "",
   lastAppliedNum: Object.create(null),
   lastCommitMs: 0,
   pendingAccent: null,
   pendingNums: Object.create(null),
   flushQueued: false,
+  panelSyncGen: 0,
+  unloaded: false,
   panel: null,
 };
+
+function applyPluginCssIfChanged(css) {
+  if (!phoenix.themes || !phoenix.themes.setCss) return;
+  const next = String(css || "");
+  if (next === studio.lastAppliedCss) return;
+  try {
+    phoenix.themes.setCss(next);
+    studio.lastAppliedCss = next;
+  } catch (err) {
+    if (phoenix.log && phoenix.log.warn) {
+      phoenix.log.warn("setCss failed: " + String(err));
+    }
+  }
+}
+
+function scheduleDeferredPanelRefresh() {
+  if (!studio.panel || !studio.panel.update || studio.unloaded) return;
+  const gen = ++studio.panelSyncGen;
+  if (phoenix.sleep) {
+    phoenix.sleep(240).then(
+      () => {
+        if (!studio.unloaded && gen === studio.panelSyncGen) {
+          refreshPanelFull();
+        }
+      },
+      () => {}
+    );
+  }
+}
 
 function syncFromActiveTheme() {
   const list = phoenix.themes && phoenix.themes.list ? phoenix.themes.list() || [] : [];
@@ -538,6 +570,7 @@ function syncFromActiveTheme() {
 }
 
 function flushPendingSlides() {
+  if (studio.unloaded) return;
   const hex = studio.pendingAccent;
   studio.pendingAccent = null;
   const nums = studio.pendingNums;
@@ -552,19 +585,27 @@ function flushPendingSlides() {
     changed = true;
   }
   studio.lastCommitMs = Date.now();
-  if (changed) refreshPanelFull();
+  // 拖曳滑桿期間只更新最輕量的頂部色碼徽章，等手放開 240ms 後才完整同步面板，滑起來超順不卡頓喔！
+  if (changed) {
+    refreshPanelHeader();
+    scheduleDeferredPanelRefresh();
+  }
 }
 
 function scheduleSlideCommit() {
+  if (studio.unloaded) return;
+  // 顏色與框體透明度會重算 CSS 變數，節流 85ms 避免 Intel 內顯重繪卡頓；純著色器參數則保持 45ms 即時流暢喔
+  const heavyCss = Boolean(studio.pendingAccent) || ("panel" in studio.pendingNums);
+  const interval = heavyCss ? 85 : 45;
   const now = Date.now();
-  if (now - studio.lastCommitMs >= 40) {
+  if (now - studio.lastCommitMs >= interval) {
     flushPendingSlides();
     return;
   }
   if (studio.flushQueued) return;
   studio.flushQueued = true;
   if (phoenix.sleep) {
-    phoenix.sleep(45).then(
+    phoenix.sleep(interval).then(
       () => {
         studio.flushQueued = false;
         flushPendingSlides();
@@ -596,30 +637,26 @@ function applyAccentColor(hex, showToast, useCache) {
   studio.l = clamp(hsl.l, 25, 85);
 
   const activeId = useCache ? studio.activeId : (getActiveTheme() || {}).id || "";
-  if (activeId) {
-    const hasAcc = useCache
-      ? studio.hasAccent
-      : Boolean(findParam(getThemeParams(activeId), "accent"));
-    if (hasAcc) {
-      try {
-        phoenix.themes.setParam(activeId, "accent", clean);
-        studio.lastAppliedAccent = clean;
-      } catch (err) {
-        if (phoenix.log && phoenix.log.warn) {
-          phoenix.log.warn("setParam accent failed: " + String(err));
-        }
+  const hasAcc = activeId
+    ? (useCache ? studio.hasAccent : Boolean(findParam(getThemeParams(activeId), "accent")))
+    : false;
+  if (activeId && hasAcc) {
+    applyPluginCssIfChanged("");
+    try {
+      phoenix.themes.setParam(activeId, "accent", clean);
+      studio.lastAppliedAccent = clean;
+    } catch (err) {
+      if (phoenix.log && phoenix.log.warn) {
+        phoenix.log.warn("setParam accent failed: " + String(err));
       }
     }
   } else if (phoenix.themes && phoenix.themes.setCss) {
+    // 沒有背景主題、或套用了不含 @param accent 的第三方主題時，仍可用輕量 CSS 覆蓋配色喔
     const css = buildNoWallpaperCss(clean, studio.panelPct);
-    try {
-      phoenix.themes.setCss(css);
-      studio.lastAppliedAccent = clean;
+    applyPluginCssIfChanged(css);
+    studio.lastAppliedAccent = clean;
+    if (!activeId) {
       saveNoWallpaperLook({ hex: clean, panelPct: studio.panelPct });
-    } catch (err) {
-      if (phoenix.log && phoenix.log.warn) {
-        phoenix.log.warn("setCss failed: " + String(err));
-      }
     }
   }
 
@@ -638,11 +675,9 @@ function applyNumericParam(name, value, quiet, useCache) {
   if (!activeId) {
     if (name === "panel" && phoenix.themes && phoenix.themes.setCss) {
       studio.panelPct = Math.round(clamp(numVal * 100, 0, 85));
-      try {
-        phoenix.themes.setCss(buildNoWallpaperCss(studio.hex, studio.panelPct));
-        studio.lastAppliedNum.panel = numVal;
-        saveNoWallpaperLook({ hex: studio.hex, panelPct: studio.panelPct });
-      } catch (_) {}
+      applyPluginCssIfChanged(buildNoWallpaperCss(studio.hex, studio.panelPct));
+      studio.lastAppliedNum.panel = numVal;
+      saveNoWallpaperLook({ hex: studio.hex, panelPct: studio.panelPct });
       return;
     }
     if (!quiet && phoenix.ui && phoenix.ui.toast) phoenix.ui.toast(T.toastNoTheme);
@@ -711,11 +746,7 @@ async function pickWallpaperFlow() {
         if (themeFile && phoenix.themes && phoenix.themes.apply) {
           saveNoWallpaperLook(null);
           // 套用新背景主題前先清掉無背景模式的插件 CSS，避免舊配色殘留疊加喔
-          if (phoenix.themes.setCss) {
-            try {
-              phoenix.themes.setCss("");
-            } catch (_) {}
-          }
+          applyPluginCssIfChanged("");
           try {
             phoenix.themes.apply(themeFile);
             if (phoenix.ui && phoenix.ui.toast) {
@@ -752,11 +783,8 @@ async function pickWallpaperFlow() {
 function clearAppearance() {
   saveNoWallpaperLook(null);
   // 同時清除 .theme.css 與無背景模式透過 setCss 注入的自訂配色，才不會殘留舊色調喔
-  if (phoenix.themes && phoenix.themes.setCss) {
-    try {
-      phoenix.themes.setCss("");
-    } catch (_) {}
-  }
+  studio.lastAppliedCss = "__force_clear__";
+  applyPluginCssIfChanged("");
   if (phoenix.themes && phoenix.themes.clear) {
     try {
       phoenix.themes.clear();
@@ -827,11 +855,7 @@ function buildPanelSections() {
         return;
       }
       saveNoWallpaperLook(null);
-      if (phoenix.themes && phoenix.themes.setCss) {
-        try {
-          phoenix.themes.setCss("");
-        } catch (_) {}
-      }
+      applyPluginCssIfChanged("");
       try {
         phoenix.themes.apply(val);
         if (phoenix.ui && phoenix.ui.toast) phoenix.ui.toast(T.toastThemeOn + val);
@@ -1286,6 +1310,9 @@ function syncAccountButton(show) {
   }
 }
 
+// 先同步目前啟用中主題的真實配色與暗度，讓設定彈窗一打開就顯示正確數值喔！
+syncFromActiveTheme();
+
 const settings = phoenix.settings.define({
   pickWallpaperBtn: {
     type: "button",
@@ -1308,7 +1335,7 @@ const settings = phoenix.settings.define({
     type: "color",
     title: T.setAccentTitle,
     description: T.setAccentDesc,
-    default: "#f97316",
+    default: studio.hex,
     onChange(val) {
       syncFromActiveTheme();
       applyAccentColor(val, true, false);
@@ -1319,7 +1346,7 @@ const settings = phoenix.settings.define({
     type: "text",
     title: T.setColorCodeTitle,
     description: T.setColorCodeDesc,
-    default: "#f97316",
+    default: studio.hex.toUpperCase(),
     onChange(val) {
       const parsed = normalizeHex(val);
       if (!parsed) return;
@@ -1336,7 +1363,7 @@ const settings = phoenix.settings.define({
     min: 10,
     max: 85,
     step: 1,
-    default: 48,
+    default: studio.dimPct,
     onChange(val) {
       syncFromActiveTheme();
       studio.dimPct = Math.round(val);
@@ -1350,7 +1377,7 @@ const settings = phoenix.settings.define({
     min: 0,
     max: 85,
     step: 1,
-    default: 38,
+    default: studio.panelPct,
     onChange(val) {
       syncFromActiveTheme();
       studio.panelPct = Math.round(val);
@@ -1364,7 +1391,7 @@ const settings = phoenix.settings.define({
     min: 0,
     max: 30,
     step: 1,
-    default: 6,
+    default: studio.glowPct,
     onChange(val) {
       syncFromActiveTheme();
       studio.glowPct = Math.round(val);
@@ -1378,7 +1405,7 @@ const settings = phoenix.settings.define({
     min: 0,
     max: 35,
     step: 1,
-    default: 0,
+    default: studio.tintPct,
     onChange(val) {
       syncFromActiveTheme();
       studio.tintPct = Math.round(val);
@@ -1432,14 +1459,11 @@ const settings = phoenix.settings.define({
 });
 
 // Restore persisted no-wallpaper custom colors on startup when no .theme.css is active
-syncFromActiveTheme();
 if (!studio.activeId) {
   const savedLook = readSavedNoWallpaperLook();
   if (savedLook && phoenix.themes && phoenix.themes.setCss) {
-    try {
-      phoenix.themes.setCss(buildNoWallpaperCss(savedLook.hex, savedLook.panelPct));
-      studio.lastAppliedAccent = savedLook.hex;
-    } catch (_) {}
+    applyPluginCssIfChanged(buildNoWallpaperCss(savedLook.hex, savedLook.panelPct));
+    studio.lastAppliedAccent = savedLook.hex;
   }
 }
 
@@ -1450,6 +1474,24 @@ if (phoenix.native && typeof phoenix.native.load === "function") {
 
 syncHeaderButton(Boolean(settings.showHeaderBtn));
 syncAccountButton(Boolean(settings.showAccountBtn));
+
+// 重載插件時乾淨釋放面板與快捷鈕，絕不殘留重複監聽或記憶體洩漏喔
+if (typeof phoenix.onUnload === "function") {
+  try {
+    phoenix.onUnload(() => {
+      studio.unloaded = true;
+      studio.panelSyncGen++;
+      syncHeaderButton(false);
+      syncAccountButton(false);
+      if (studio.panel && studio.panel.close) {
+        try {
+          studio.panel.close();
+        } catch (_) {}
+        studio.panel = null;
+      }
+    });
+  } catch (_) {}
+}
 
 phoenix.commands.register({
   name: "bg",
