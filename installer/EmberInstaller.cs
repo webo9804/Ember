@@ -2747,9 +2747,12 @@ namespace EmberInstaller
             return rem == 0 ? v : v + (align - rem);
         }
 
-        private static bool DecodeMemStore(byte[] d, int pos, out int srcReg, out int baseReg, out int disp, out int insLen)
+        // 支援包含索引暫存器的完整 SIB 定址（例如 [rsp + rax + 0x58]），避免漏掉搜尋框 placeholder 等第二處使用喔
+        private static bool DecodeMemStore(byte[] d, int pos, out int srcReg, out int baseReg, out int indexReg, out int scale, out int disp, out int insLen)
         {
             srcReg = baseReg = disp = insLen = 0;
+            indexReg = -1;
+            scale = 0;
             if (pos + 4 >= d.Length) return false;
             byte rex = d[pos];
             // REX.W (0x48..0x4F) + 0x89 (mov r/m64, r64)
@@ -2764,11 +2767,16 @@ namespace EmberInstaller
             {
                 if (p >= d.Length) return false;
                 byte sib = d[p++];
+                int sc = (sib >> 6) & 3;
                 int idx = (((rex & 2) != 0) ? 8 : 0) | ((sib >> 3) & 7);
                 int bas = (((rex & 1) != 0) ? 8 : 0) | (sib & 7);
-                if (idx != 4) return false; // require no scaled index (e.g. [rsp+disp] / [r12+disp])
                 if (mod == 0 && (bas & 7) == 5) return false;
                 rm = bas;
+                if (idx != 4)
+                {
+                    indexReg = idx;
+                    scale = sc;
+                }
             }
             else if (mod == 0 && (rm & 7) == 5)
             {
@@ -2783,13 +2791,15 @@ namespace EmberInstaller
             return true;
         }
 
-        private static bool DecodeMemImm64(byte[] d, int pos, out int baseReg, out int disp, out int immOff, out int immVal)
+        private static bool DecodeMemImm64(byte[] d, int pos, out int baseReg, out int indexReg, out int scale, out int disp, out int immOff, out int immVal)
         {
             baseReg = disp = immOff = immVal = 0;
+            indexReg = -1;
+            scale = 0;
             if (pos + 7 >= d.Length) return false;
             byte rex = d[pos];
-            // REX.W (0x48 or 0x49) + 0xC7 /0 (mov qword ptr [mem], imm32)
-            if (rex != 0x48 && rex != 0x49) return false;
+            // REX.W (0x48..0x4B) + 0xC7 /0 (mov qword ptr [mem], imm32)
+            if ((rex & 0xFC) != 0x48) return false;
             if (d[pos + 1] != 0xC7) return false;
             byte modrm = d[pos + 2];
             int mod = (modrm >> 6) & 3;
@@ -2800,11 +2810,16 @@ namespace EmberInstaller
             {
                 if (p >= d.Length) return false;
                 byte sib = d[p++];
-                int idx = (sib >> 3) & 7;
+                int sc = (sib >> 6) & 3;
+                int idx = (((rex & 2) != 0) ? 8 : 0) | ((sib >> 3) & 7);
                 int bas = (((rex & 1) != 0) ? 8 : 0) | (sib & 7);
-                if (idx != 4) return false;
                 if (mod == 0 && (bas & 7) == 5) return false;
                 rm = bas;
+                if (idx != 4)
+                {
+                    indexReg = idx;
+                    scale = sc;
+                }
             }
             else if (mod == 0 && (rm & 7) == 5)
             {
@@ -2820,26 +2835,61 @@ namespace EmberInstaller
             return true;
         }
 
-        private static int FindStrLenImmOffset(byte[] d, int leaOff, int origLen, int textMin, int textMax)
+        // 找出同一個 LEA 字串指標的所有長度立即值（含 LLVM 重複使用暫存器展開的第二處，徹底防止 UTF-8 截斷閃退！）
+        private static List<int> FindAllStrLenImmOffsets(byte[] d, int leaOff, int origLen, int textMin, int textMax)
         {
+            var results = new List<int>(2);
             byte b0 = d[leaOff];
             byte modrm = d[leaOff + 2];
             int leaReg = (((b0 & 4) != 0) ? 8 : 0) | ((modrm >> 3) & 7);
 
-            // Case 1: Immediate store `mov [base+disp], leaReg` followed by `mov qword [base+disp+8], origLen`
-            int sReg, sBase, sDisp, sLen;
-            if (DecodeMemStore(d, leaOff + 7, out sReg, out sBase, out sDisp, out sLen) && sReg == leaReg)
+            // Case 1: Immediate store `mov [mem], leaReg` followed by `mov qword [mem+8], origLen`
+            int sReg, sBase, sIdx, sScale, sDisp, sLen;
+            if (DecodeMemStore(d, leaOff + 7, out sReg, out sBase, out sIdx, out sScale, out sDisp, out sLen) && sReg == leaReg)
             {
                 int scanStart = leaOff + 7 + sLen;
                 int scanEnd = Math.Min(textMax - 8, scanStart + 44);
                 for (int k = scanStart; k < scanEnd; k++)
                 {
-                    int b2, d2, iOff, iVal;
-                    if (DecodeMemImm64(d, k, out b2, out d2, out iOff, out iVal) &&
-                        b2 == sBase && d2 == sDisp + 8 && iVal == origLen)
+                    int b2, ix2, sc2, d2, iOff, iVal;
+                    if (DecodeMemImm64(d, k, out b2, out ix2, out sc2, out d2, out iOff, out iVal) &&
+                        b2 == sBase && ix2 == sIdx && sc2 == sScale && d2 == sDisp + 8 && iVal == origLen)
                     {
-                        return iOff;
+                        results.Add(iOff);
+                        break;
                     }
+                }
+
+                // 繼續往後掃描同函式內是否再次把同一個 leaReg 寫入其他欄位並搭配原始長度（如 Search / tool_button tooltip）
+                if (results.Count > 0)
+                {
+                    int reuseEnd = Math.Min(textMax - 12, leaOff + 1024);
+                    for (int q = scanStart; q < reuseEnd; q++)
+                    {
+                        if (d[q] == 0xCC && d[q + 1] == 0xCC) break; // 函式結尾填充
+                        if ((d[q] == 0x48 || d[q] == 0x4C) && d[q + 1] == 0x8D && (d[q + 2] & 0xC7) == 0x05)
+                        {
+                            int qReg = (((d[q] & 4) != 0) ? 8 : 0) | ((d[q + 2] >> 3) & 7);
+                            if (qReg == leaReg) break; // leaReg 已被重新載入其他位址
+                        }
+
+                        int r2, b2, ix2, sc2, d2, sl2;
+                        if (DecodeMemStore(d, q, out r2, out b2, out ix2, out sc2, out d2, out sl2) && r2 == leaReg)
+                        {
+                            int kEnd = Math.Min(textMax - 8, q + sl2 + 64);
+                            for (int k = q + sl2; k < kEnd; k++)
+                            {
+                                int mb, mix, msc, md, mOff, mVal;
+                                if (DecodeMemImm64(d, k, out mb, out mix, out msc, out md, out mOff, out mVal) &&
+                                    mb == b2 && mix == ix2 && msc == sc2 && md == d2 + 8 && mVal == origLen)
+                                {
+                                    if (!results.Contains(mOff)) results.Add(mOff);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    return results;
                 }
             }
 
@@ -2851,12 +2901,18 @@ namespace EmberInstaller
                 for (int k = leaOff + 7; k < fwd; k++)
                 {
                     if ((d[k] == 0xBA || d[k] == 0xB8) && BitConverter.ToInt32(d, k + 1) == origLen)
-                        return k + 1;
+                    {
+                        results.Add(k + 1);
+                        return results;
+                    }
                 }
                 for (int k = leaOff - 1; k >= back; k--)
                 {
                     if ((d[k] == 0xBA || d[k] == 0xB8) && BitConverter.ToInt32(d, k + 1) == origLen)
-                        return k + 1;
+                    {
+                        results.Add(k + 1);
+                        return results;
+                    }
                 }
             }
             else if (leaReg == 2) // rdx -> r8d (41 B8)
@@ -2864,12 +2920,18 @@ namespace EmberInstaller
                 for (int k = leaOff + 7; k < fwd; k++)
                 {
                     if (d[k] == 0x41 && d[k + 1] == 0xB8 && BitConverter.ToInt32(d, k + 2) == origLen)
-                        return k + 2;
+                    {
+                        results.Add(k + 2);
+                        return results;
+                    }
                 }
                 for (int k = leaOff - 2; k >= back; k--)
                 {
                     if (d[k] == 0x41 && d[k + 1] == 0xB8 && BitConverter.ToInt32(d, k + 2) == origLen)
-                        return k + 2;
+                    {
+                        results.Add(k + 2);
+                        return results;
+                    }
                 }
             }
             else if (leaReg == 8) // r8 -> r9d (41 B9)
@@ -2877,23 +2939,30 @@ namespace EmberInstaller
                 for (int k = leaOff + 7; k < fwd; k++)
                 {
                     if (d[k] == 0x41 && d[k + 1] == 0xB9 && BitConverter.ToInt32(d, k + 2) == origLen)
-                        return k + 2;
+                    {
+                        results.Add(k + 2);
+                        return results;
+                    }
                 }
                 for (int k = leaOff - 2; k >= back; k--)
                 {
                     if (d[k] == 0x41 && d[k + 1] == 0xB9 && BitConverter.ToInt32(d, k + 2) == origLen)
-                        return k + 2;
+                    {
+                        results.Add(k + 2);
+                        return results;
+                    }
                 }
             }
             else if (leaReg == 9) // r9 -> [rsp+0x20]
             {
                 for (int k = back; k < fwd; k++)
                 {
-                    int b2, d2, iOff, iVal;
-                    if (DecodeMemImm64(d, k, out b2, out d2, out iOff, out iVal) &&
-                        b2 == 4 && d2 == 0x20 && iVal == origLen)
+                    int b2, ix2, sc2, d2, iOff, iVal;
+                    if (DecodeMemImm64(d, k, out b2, out ix2, out sc2, out d2, out iOff, out iVal) &&
+                        b2 == 4 && ix2 == -1 && d2 == 0x20 && iVal == origLen)
                     {
-                        return iOff;
+                        results.Add(iOff);
+                        return results;
                     }
                 }
             }
@@ -2902,13 +2971,103 @@ namespace EmberInstaller
                 for (int k = leaOff - 5; k >= back; k--)
                 {
                     if (d[k] == 0xB8 && BitConverter.ToInt32(d, k + 1) == origLen)
-                        return k + 1;
+                    {
+                        results.Add(k + 1);
+                        return results;
+                    }
                     if (k + 6 <= leaOff && d[k] == 0x41 && d[k + 1] == 0xBF && BitConverter.ToInt32(d, k + 2) == origLen)
-                        return k + 2;
+                    {
+                        results.Add(k + 2);
+                        return results;
+                    }
                 }
             }
 
-            return -1;
+            return results;
+        }
+
+        // 檢查 card_text 呼叫端與函式本體是否維持 7 參數堆疊排列（desc_ptr=[rsp+0x28], desc_len=[rsp+0x30]），避免未來上游改版誤寫堆疊喔
+        private static bool VerifyCardTextAbi(byte[] buf, uint textVa, uint textPtr, uint textSize, uint cardTextRva, uint catCallRva, uint plgCallRva)
+        {
+            uint textEnd = textVa + textSize;
+            if (cardTextRva < textVa || cardTextRva + 64 >= textEnd) return false;
+
+            // 1. 檢查兩個呼叫點前 48 bytes 都有寫入 [rsp+0x20] 與 [rsp+0x30]
+            foreach (uint callRva in new[] { catCallRva, plgCallRva })
+            {
+                if (callRva < textVa + 48 || callRva + 5 > textEnd) return false;
+                int cOff = (int)(textPtr + (callRva - textVa));
+                bool has20 = false, has30 = false;
+                for (int p = cOff - 48; p <= cOff - 3; p++)
+                {
+                    if (buf[p] == 0x24 && buf[p + 1] == 0x20) has20 = true;
+                    if (buf[p] == 0x24 && buf[p + 1] == 0x30) has30 = true;
+                }
+                if (!has20 || !has30) return false;
+            }
+
+            // 2. 解析 card_text 開頭的 push 數量與 sub rsp, imm32，驗證函式內確實從 [rsp + frame + 0x28/0x30] 讀取 desc_ptr/desc_len
+            int fOff = (int)(textPtr + (cardTextRva - textVa));
+            int pos = fOff;
+            int pushes = 0;
+            int maxPrologue = Math.Min((int)(textPtr + textSize) - 8, fOff + 32);
+            while (pos < maxPrologue)
+            {
+                byte b = buf[pos];
+                if (b == 0x41 && pos + 1 < maxPrologue && buf[pos + 1] >= 0x50 && buf[pos + 1] <= 0x57)
+                {
+                    pushes++;
+                    pos += 2;
+                }
+                else if (b >= 0x50 && b <= 0x57)
+                {
+                    pushes++;
+                    pos += 1;
+                }
+                else
+                {
+                    break;
+                }
+            }
+            if (pos + 7 > maxPrologue || buf[pos] != 0x48 || buf[pos + 1] != 0x81 || buf[pos + 2] != 0xEC)
+            {
+                return false;
+            }
+            int subRsp = BitConverter.ToInt32(buf, pos + 3);
+            if (subRsp <= 0 || subRsp > 0x4000) return false;
+
+            int descPtrOff = pushes * 8 + subRsp + 0x28;
+            int descLenOff = descPtrOff + 8;
+            byte[] pPat = BitConverter.GetBytes(descPtrOff);
+            byte[] lPat = BitConverter.GetBytes(descLenOff);
+            int bodyEnd = Math.Min((int)(textPtr + textSize) - 4, fOff + 1400);
+            bool foundPtr = false, foundLen = false;
+            for (int k = pos + 7; k < bodyEnd; k++)
+            {
+                if (!foundPtr && buf[k] == pPat[0] && buf[k + 1] == pPat[1] && buf[k + 2] == pPat[2] && buf[k + 3] == pPat[3])
+                    foundPtr = true;
+                if (!foundLen && buf[k] == lPat[0] && buf[k + 1] == lPat[1] && buf[k + 2] == lPat[2] && buf[k + 3] == lPat[3])
+                    foundLen = true;
+                if (foundPtr && foundLen) return true;
+            }
+            return false;
+        }
+
+        // 確認 .ember 內的字串全部都是合法 UTF-8 且以 NUL 結尾，任何異常都安全退回原版 DLL 絕不寫壞檔案喔
+        private static bool IsValidUtf8NullTerminated(byte[] buf, int off, int byteLen)
+        {
+            if (off < 0 || byteLen < 0 || off + byteLen + 1 > buf.Length) return false;
+            if (buf[off + byteLen] != 0) return false;
+            try
+            {
+                var strictUtf8 = new UTF8Encoding(false, true);
+                strictUtf8.GetString(buf, off, byteLen);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         private static bool MatchesAsciiAt(byte[] d, int off, string ascii)
@@ -2949,6 +3108,11 @@ namespace EmberInstaller
             uint sizeOfHeaders = BitConverter.ToUInt32(origBytes, optOff + 60);
             int secOff = optOff + optSz;
             if (secOff + (nsec + 2) * 40 > (int)sizeOfHeaders) return origBytes;
+            // 確認區段表後方預留空間確實為全 0，避免覆蓋到異常標頭資料
+            for (int b = 0; b < 80; b++)
+            {
+                if (origBytes[secOff + nsec * 40 + b] != 0) return origBytes;
+            }
 
             uint textVa = 0, textPtr = 0, textSize = 0;
             uint rdataVa = 0, rdataPtr = 0, rdataSize = 0;
@@ -2998,6 +3162,7 @@ namespace EmberInstaller
                 new KeyValuePair<string, string>("Open Discord in the system tray when Sunbird starts at Windows sign-in.", "開機自動啟動時將 Discord 縮小至系統匣。"),
                 new KeyValuePair<string, string>("Auto-update Sunbird on launch", "啟動時自動檢查更新"),
                 new KeyValuePair<string, string>("Download the newest Sunbird loader each time the launcher starts Discord.", "啟動時自動檢查底層引擎更新。"),
+                new KeyValuePair<string, string>("Download the newest Sunbird loader and update plugins each time the launcher starts Discord.", "啟動時自動檢查底層引擎與插件更新。"),
                 new KeyValuePair<string, string>("Patch Health", "相容狀態"),
 
                 // Plugins tab
@@ -3147,12 +3312,16 @@ namespace EmberInstaller
             Action<uint, int, string> patchLeaAt = delegate(uint leaRva, int origLen, string zh)
             {
                 int lf = (int)(textPtr + (leaRva - textVa));
-                int lenOff = FindStrLenImmOffset(work, lf, origLen, textMin, textMax);
-                if (lenOff < 0) return;
+                var lenOffs = FindAllStrLenImmOffsets(work, lf, origLen, textMin, textMax);
+                if (lenOffs.Count == 0) return;
                 var z = addStr(zh);
                 int newDisp = (int)((long)z.Key - (long)(leaRva + 7));
                 Array.Copy(BitConverter.GetBytes(newDisp), 0, work, lf + 3, 4);
-                Array.Copy(BitConverter.GetBytes(z.Value), 0, work, lenOff, 4);
+                byte[] lenBytes = BitConverter.GetBytes(z.Value);
+                for (int i = 0; i < lenOffs.Count; i++)
+                {
+                    Array.Copy(lenBytes, 0, work, lenOffs[i], 4);
+                }
                 sites++;
             };
 
@@ -3223,6 +3392,58 @@ namespace EmberInstaller
                     Array.Copy(BitConverter.GetBytes(imageBase + zGeneral.Key), 0, work, f + 24, 8);
                     Array.Copy(BitConverter.GetBytes(imageBase + zUpdater.Key), 0, work, f + 32, 8);
                     sites += 4;
+                    break;
+                }
+            }
+
+            // 1b. 一併中文化頂部標題列 sunbird_title 的相對偏移表，讓切換分頁時上方標題也顯示繁體中文喔
+            for (uint off = 8; off + 20 <= rdataSize; off += 8)
+            {
+                int f = (int)(rdataPtr + off);
+                if (work[f - 8] != 7 || work[f - 7] != 6 || work[f - 6] != 14 || work[f - 5] != 7 || work[f - 4] != 7 ||
+                    work[f - 3] != 0 || work[f - 2] != 0 || work[f - 1] != 0)
+                {
+                    continue;
+                }
+                uint tableRva = rdataVa + off;
+                int r0 = BitConverter.ToInt32(work, f + 0);
+                int r1 = BitConverter.ToInt32(work, f + 4);
+                int r2 = BitConverter.ToInt32(work, f + 8);
+                int r3 = BitConverter.ToInt32(work, f + 12);
+                int r4 = BitConverter.ToInt32(work, f + 16);
+                long t0 = (long)tableRva + r0;
+                long t1 = (long)tableRva + r1;
+                long t2 = (long)tableRva + r2;
+                long t3 = (long)tableRva + r3;
+                long t4 = (long)tableRva + r4;
+                if (t0 < rdataLo || t0 >= rdataHi || t1 < rdataLo || t1 >= rdataHi ||
+                    t2 < rdataLo || t2 >= rdataHi || t3 < rdataLo || t3 >= rdataHi ||
+                    t4 < rdataLo || t4 >= rdataHi)
+                {
+                    continue;
+                }
+                if (MatchesAsciiAt(work, (int)(rdataPtr + (uint)(t0 - rdataVa)), "Plugins") &&
+                    MatchesAsciiAt(work, (int)(rdataPtr + (uint)(t1 - rdataVa)), "Themes") &&
+                    MatchesAsciiAt(work, (int)(rdataPtr + (uint)(t2 - rdataVa)), "Plugin Catalog") &&
+                    MatchesAsciiAt(work, (int)(rdataPtr + (uint)(t3 - rdataVa)), "Sunbird") &&
+                    MatchesAsciiAt(work, (int)(rdataPtr + (uint)(t4 - rdataVa)), "Updater"))
+                {
+                    var zPlugins = addStr("插件管理");
+                    var zThemes = addStr("外觀主題");
+                    var zCatalog = addStr("插件商店");
+                    var zGeneral = addStr("一般設定");
+                    var zUpdater = addStr("檢查更新");
+                    work[f - 8] = (byte)zPlugins.Value;
+                    work[f - 7] = (byte)zThemes.Value;
+                    work[f - 6] = (byte)zCatalog.Value;
+                    work[f - 5] = (byte)zGeneral.Value;
+                    work[f - 4] = (byte)zUpdater.Value;
+                    Array.Copy(BitConverter.GetBytes((int)((long)zPlugins.Key - (long)tableRva)), 0, work, f + 0, 4);
+                    Array.Copy(BitConverter.GetBytes((int)((long)zThemes.Key - (long)tableRva)), 0, work, f + 4, 4);
+                    Array.Copy(BitConverter.GetBytes((int)((long)zCatalog.Key - (long)tableRva)), 0, work, f + 8, 4);
+                    Array.Copy(BitConverter.GetBytes((int)((long)zGeneral.Key - (long)tableRva)), 0, work, f + 12, 4);
+                    Array.Copy(BitConverter.GetBytes((int)((long)zUpdater.Key - (long)tableRva)), 0, work, f + 16, 4);
+                    sites += 5;
                     break;
                 }
             }
@@ -3387,7 +3608,8 @@ namespace EmberInstaller
             }
 
             byte[] trampCode = null;
-            if (cardTextTarget != 0 && catalogCardCallRva != 0 && pluginsCardCallRva != 0)
+            if (cardTextTarget != 0 && catalogCardCallRva != 0 && pluginsCardCallRva != 0 &&
+                VerifyCardTextAbi(work, textVa, textPtr, textSize, cardTextTarget, catalogCardCallRva, pluginsCardCallRva))
             {
                 string[,] pluginZh = new string[,]
                 {
@@ -3688,6 +3910,17 @@ namespace EmberInstaller
             Array.Copy(BitConverter.GetBytes(newSizeOfImage), 0, outBuf, optOff + 56, 4);
             outBuf[optOff + 64] = 0; outBuf[optOff + 65] = 0; outBuf[optOff + 66] = 0; outBuf[optOff + 67] = 0;
 
+            // 最後一道安全防線：驗證所有寫入 .ember 的字串皆為合法 UTF-8 且以 NUL 結尾，若有異常安全回退原版
+            foreach (var kv in internPool)
+            {
+                int relOff = (int)(kv.Value.Key - emberVa);
+                if (!IsValidUtf8NullTerminated(outBuf, (int)emberRawPtr + relOff, kv.Value.Value))
+                {
+                    patchedSites = 0;
+                    return origBytes;
+                }
+            }
+
             patchedSites = sites;
             return outBuf;
         }
@@ -3921,7 +4154,7 @@ namespace EmberInstaller
             string dllDest = Path.Combine(install.AppDir, "phoenix.dll");
             string dllOrig = Path.Combine(install.AppDir, "phoenix.dll.orig");
             string stampPath = Path.Combine(install.AppDir, "phxcord-version.txt");
-            string desiredStamp = loaderVersion + "|ag1|safe1";
+            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh4" : "en1");
             bool needDll = repair || !File.Exists(dllDest) ||
                 !File.Exists(stampPath) ||
                 !string.Equals(File.ReadAllText(stampPath).Trim(), desiredStamp, StringComparison.Ordinal);
@@ -3934,9 +4167,9 @@ namespace EmberInstaller
             if (needDll)
             {
                 byte[] dllBytes = null;
-                // Reuse existing verified pristine phoenix.dll already on disk via streaming CRC32 (avoids loading 40 MB per miss!)
+                // Reuse existing verified pristine phoenix.dll already on disk via streaming CRC32 (even during repair when CRC matches latest!)
                 string[] reusePaths = new[] { dllOrig, cachedDllOrig, dllDest, Path.Combine(SunbirdBinDir, "phoenix.dll") };
-                if (!repair && expectedLoaderCrc.HasValue)
+                if (expectedLoaderCrc.HasValue)
                 {
                     foreach (string candPath in reusePaths)
                     {
@@ -3998,7 +4231,12 @@ namespace EmberInstaller
                 // Prevent false-alarm "Sunbird - Patch Error (access_gate)" popup on Discord 2.0.101989+
                 NormalizeAccessGateHealthSeverity(dllBytes);
 
-                // 保持 phoenix.dll 原生結構不額外做二進位字串替換，避免設定頁閃退喔（/bg 與外觀工具仍維持繁體中文）
+                // 套用繁體中文化補丁（已完整修補所有重複暫存器與索引定址長度，不會再發生 UTF-8 截斷閃退囉！）
+                if (zh)
+                {
+                    int zhSites;
+                    dllBytes = LocalizePhoenixDllZh(dllBytes, out zhSites);
+                }
 
                 // Clear stale locator cache / unclean-starts marker on repair or when upstream core version changed
                 string prevStamp = File.Exists(stampPath) ? File.ReadAllText(stampPath).Trim() : "";
@@ -4015,8 +4253,9 @@ namespace EmberInstaller
             {
                 try { File.Delete(Path.Combine(install.SunbirdHome, "locators.json")); } catch { }
                 try { File.Delete(Path.Combine(install.SunbirdHome, "native-locators.json")); } catch { }
-                try { File.Delete(Path.Combine(install.SunbirdHome, "unclean-starts")); } catch { }
             }
+            // 每次安裝或更新都清除異常啟動計數，避免殘留安全模式鎖定喔
+            try { File.Delete(Path.Combine(install.SunbirdHome, "unclean-starts")); } catch { }
 
             // Persist ready-to-use phoenix.dll + orig inside SunbirdHome\cache (Discord updates never wipe SunbirdHome!)
             try
@@ -4480,22 +4719,27 @@ namespace EmberInstaller
 
             if (File.Exists(cachedDll))
             {
-                // Fast offline re-patch after a Discord phoenix-2.0.xxxxxx update (~50ms!)
-                ReplaceFileSafe(appDll, File.ReadAllBytes(cachedDll));
-                if (File.Exists(cachedOrig))
+                byte[] cachedBytes = File.ReadAllBytes(cachedDll);
+                if (cachedBytes.Length > 0x1000 && cachedBytes[0] == (byte)'M' && cachedBytes[1] == (byte)'Z' &&
+                    ContainsAscii(cachedBytes, "phoenix-version:"))
                 {
-                    try { ReplaceFileSafe(Path.Combine(target.AppDir, "phoenix.dll.orig"), File.ReadAllBytes(cachedOrig)); } catch { }
+                    // Fast offline re-patch after a Discord phoenix-2.0.xxxxxx update (~50ms!)
+                    ReplaceFileSafe(appDll, cachedBytes);
+                    if (File.Exists(cachedOrig))
+                    {
+                        try { ReplaceFileSafe(Path.Combine(target.AppDir, "phoenix.dll.orig"), File.ReadAllBytes(cachedOrig)); } catch { }
+                    }
+                    if (File.Exists(cachedStamp))
+                    {
+                        try { File.Copy(cachedStamp, Path.Combine(target.AppDir, "phxcord-version.txt"), true); } catch { }
+                    }
+                    // New Discord build needs fresh locator scan & clean start counter
+                    try { File.Delete(Path.Combine(target.SunbirdHome, "locators.json")); } catch { }
+                    try { File.Delete(Path.Combine(target.SunbirdHome, "native-locators.json")); } catch { }
+                    try { File.Delete(Path.Combine(target.SunbirdHome, "unclean-starts")); } catch { }
+                    PePatcher.Patch(target.ExePath);
+                    return true;
                 }
-                if (File.Exists(cachedStamp))
-                {
-                    try { File.Copy(cachedStamp, Path.Combine(target.AppDir, "phxcord-version.txt"), true); } catch { }
-                }
-                // New Discord build needs fresh locator scan & clean start counter
-                try { File.Delete(Path.Combine(target.SunbirdHome, "locators.json")); } catch { }
-                try { File.Delete(Path.Combine(target.SunbirdHome, "native-locators.json")); } catch { }
-                try { File.Delete(Path.Combine(target.SunbirdHome, "unclean-starts")); } catch { }
-                PePatcher.Patch(target.ExePath);
-                return true;
             }
 
             // Fallback if cache was missing: run normal online install using saved language
@@ -5974,7 +6218,7 @@ namespace EmberInstaller
                       (hasPalette
                           ? "• 頂部調色盤圖示或輸入 /bg、/wallpaper：在 Discord 內選背景圖、調色盤與框體透明度（首次請點一次 Allow Native Code）。\n"
                           : "") +
-                      "• 使用者設定 → Sunbird Settings：自由管理或安裝插件。"
+                      "• 使用者設定 → Ember 設定：自由管理或安裝插件。"
                     : "Installation complete! Launch Discord normally.\n\n" +
                       (hasPalette
                           ? "• Top palette icon or /bg, /wallpaper: pick background images, colors & UI box opacity inside Discord (click Allow Native Code once).\n"

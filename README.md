@@ -9,12 +9,12 @@ Discord Phoenix（Rust 版）的一鍵插件安裝工具（支援**繁體中文 
 
 ## 快速開始
 
-1. 下載並執行 **`Ember.exe`**，選擇語言（**繁體中文 / English**）。
-2. 點擊 **安裝 / 更新**，完成後直接關閉安裝器、開啟原本的 Discord 即可。
+1. 下載並執行 **`Ember.exe`**（預設繁體中文，右上角可切換 **中文 / EN**）。
+2. 安裝器會自動偵測你的 Discord Phoenix，直接點擊 **一鍵安裝**（已安裝時顯示 **更新 / 修復**），完成後點 **開啟 Discord** 或照常開啟原本的 Discord 即可。
 
 - **全部在 Discord 內操作**：裝完之後不用再打開 `Ember.exe`。
-- **預設不預裝多餘插件**：與一般原版相同，僅提供內建外觀工具（可取消勾選），其他插件請於 Discord 內的 **使用者設定 → Ember 設定 → 插件商店** 自由選裝。
-- **自動偵測 Discord 路徑**：啟動時自動從執行中行程、系統註冊表、桌面／開始功能表捷徑、`ProgramData`、`LocalAppData`、`Program Files` 與 Scoop 尋找 Discord Phoenix，無需手動選取位置（亦可點右側 **手動選擇…** 指定自訂路徑）。
+- **預設不預裝多餘插件**：僅提供可自由勾選的內建外觀與調色盤工具，其他插件請於 Discord 內的 **使用者設定 → Ember 設定 → 插件商店** 自由選裝。
+- **自動偵測 Discord 路徑**：啟動時自動從執行中行程、系統註冊表、桌面／開始功能表捷徑、`ProgramData`、`LocalAppData`、`Program Files` 與 Scoop 尋找 Discord Phoenix，無需手動選取位置（亦可點右側 **選擇…** 指定自訂路徑）。
 - 遇到任何問題時，點擊視窗右下角的 **疑難排解** 即可一鍵檢查並自動修復常見異常。
 
 ---
@@ -39,7 +39,7 @@ Discord Phoenix（Rust 版）的一鍵插件安裝工具（支援**繁體中文 
 
 ### 2. 顯示「找不到 Discord Phoenix」或「偵測到舊版 Discord」
 - Ember 僅支援 **Discord Phoenix（Rust 新版，資料夾為 `phoenix-2.0.xxxxxx`）**，不支援舊版 Electron Discord（`app-1.0.xxxx`；舊版請繼續使用 Vencord）。
-- 若已安裝 Discord Phoenix 但在自訂磁碟／路徑，請點擊安裝器內的 **手動選擇…** 指向 `Discord` 或 `phoenix-2.0.xxxxxx` 資料夾。
+- 若已安裝 Discord Phoenix 但在自訂磁碟／路徑，請點擊安裝器內的 **選擇…** 指向 `Discord` 或 `phoenix-2.0.xxxxxx` 資料夾。
 
 ### 3. 背景圖片沒有顯示，或點「選擇背景圖片」提示需要權限
 - **原生元件授權**：首次在 Discord 內使用背景渲染（`shader-background`）或內建選圖（`ember-theme`）時，須點選一次 **Allow Native Code** 確認；若先前誤按了 Not Now，可至 **使用者設定 → Ember 設定 → 插件管理** 找到對應插件重新允許。
