@@ -1,5 +1,5 @@
 // @description {{DESC:Ember 內建背景圖片上傳與外觀調色盤：在 Discord 內直接上傳本機背景圖片（PNG/JPG/BMP）、調色盤、背景暗度與頻道框體（/bg、/wallpaper）|Ember Appearance: in-Discord wallpaper image uploader, color palette, dimness & UI box opacity (/bg, /wallpaper)}}
-// @version 2.3.0
+// @version 2.3.9
 // @author Ember
 // @permissions native
 
@@ -7,9 +7,9 @@ const EMBER_LANG = "{{LANG}}";
 const IS_EN = EMBER_LANG === "en";
 
 const WALLPAPER_DLL_URL =
-  "https://github.com/webo9804/Ember/releases/download/v2.3.0/ember-wallpaper-windows-x86_64.dll";
+  "https://github.com/webo9804/Ember/releases/download/v2.3.9/ember-wallpaper-windows-x86_64.dll";
 const WALLPAPER_DLL_SHA256 =
-  "9686e207ca2db7e25138301acb5efd20f816a82eb01c0ec912b9141a9138584b";
+  "2bbd1241f1c3cbe5abdc850a7c91797608fa72fa5b3c279bd5718dbbb1c58675";
 
 const STORAGE_LOOK_KEY = "noWallpaperLook";
 
@@ -23,17 +23,14 @@ const T = IS_EN
       secThemeTitle: "Active Background",
       optNone: "Default Discord",
       secPaletteTitle: "Quick Color Swatches",
-      secRgbTitle: "RGB Color Mixer (0–255)",
       secHslTitle: "HSL Fine-Tuning",
-      btnModeRgb: "RGB Sliders",
+      btnModeWheel: "2D Color Picker",
+      btnModeWheelOpen: "Color Picker Open...",
       btnModeHsl: "HSL Sliders",
-      rLabel: "Red (R)",
-      gLabel: "Green (G)",
-      bLabel: "Blue (B)",
       hexFieldTitle: "Color Code (#RRGGBB, #RGB, or R,G,B)",
       btnApplyColor: "Apply Color Code",
       toastBadColor: "Enter a valid color like #f97316, #f90, or 249,115,22",
-      tipNativePicker: "Tip: Full 2D color wheel is also in Settings -> Plugins -> Ember Appearance -> Accent Color.",
+      tipNativePicker: "Tip: Click '2D Color Picker' for the full rainbow spectrum box + brightness bar.",
       hueLabel: "Hue",
       satLabel: "Saturation",
       litLabel: "Lightness",
@@ -59,8 +56,10 @@ const T = IS_EN
       cmdWallDesc: "Upload a background image or .theme.css directly inside Discord",
       setPickTitle: "Upload Background Image / Theme...",
       setPickDesc: "Upload a PNG/JPG/BMP wallpaper or .theme.css file right inside Discord",
-      setOpenTitle: "Open Floating Color Studio (/bg)",
-      setOpenDesc: "Open floating RGB/HSL mixer, quick swatches, dimness & box opacity panel",
+      setColorWheelTitle: "Open 2D Rainbow Color Picker (Edit Colors)",
+      setColorWheelDesc: "Full rainbow spectrum box + live color preview bar + brightness slider",
+      setOpenTitle: "Open Floating Color Studio (HSL / /bg)",
+      setOpenDesc: "Open draggable studio with 2D color picker, HSL sliders, swatches & box opacity",
       setAccountTitle: "Bottom-Left Quick Button",
       setAccountDesc: "Show palette button next to the Settings gear at the bottom-left",
       setHeaderTitle: "Top Bar Shortcut",
@@ -100,17 +99,14 @@ const T = IS_EN
       secThemeTitle: "背景主題",
       optNone: "原版外觀",
       secPaletteTitle: "常用快速配色",
-      secRgbTitle: "RGB 調色盤（紅／綠／藍 0–255）",
       secHslTitle: "HSL 色相微調",
-      btnModeRgb: "RGB 調色盤",
+      btnModeWheel: "全彩調色盤",
+      btnModeWheelOpen: "編輯色彩開啟中…",
       btnModeHsl: "HSL 調色盤",
-      rLabel: "紅 (R)",
-      gLabel: "綠 (G)",
-      bLabel: "藍 (B)",
       hexFieldTitle: "輸入顏色代碼（#RRGGBB、#RGB 或 R,G,B）",
       btnApplyColor: "套用色碼",
       toastBadColor: "請輸入正確色碼，例如 #f97316、#f90 或 249, 115, 22",
-      tipNativePicker: "提示：若想用 2D 方形全彩調色盤，可在「Ember 設定 → 插件管理 → Ember 背景圖片與調色盤 → 主題配色」使用喔！",
+      tipNativePicker: "提示：點上方「全彩調色盤」即可開啟 2D 彩虹光譜方框＋明暗度滑桿，拖曳即時套色喔！",
       hueLabel: "色相",
       satLabel: "飽和度",
       litLabel: "明度",
@@ -136,8 +132,10 @@ const T = IS_EN
       cmdWallDesc: "在 Discord 內直接上傳背景圖片或匯入 .theme.css",
       setPickTitle: "上傳背景圖片 / 匯入主題…",
       setPickDesc: "直接在 Discord 內上傳 PNG／JPG／BMP 背景圖片或 .theme.css 主題檔",
-      setOpenTitle: "開啟浮動調色面板（RGB 滑桿／/bg）",
-      setOpenDesc: "開啟可拖曳的浮動調色盤（12 色快速切換、RGB 滑桿、背景暗度與框體透明度）",
+      setColorWheelTitle: "開啟 2D 全彩調色盤（編輯色彩）",
+      setColorWheelDesc: "開啟彩虹全彩光譜方框＋直立預覽色塊＋明暗度滑桿（拖曳即時預覽）",
+      setOpenTitle: "開啟浮動調色面板（HSL／/bg）",
+      setOpenDesc: "開啟可拖曳的浮動調色面板（全彩調色盤、HSL 滑桿、12 色快速切換與框體透明度）",
       setAccountTitle: "左下角個人列快捷鈕",
       setAccountDesc: "在左下角齒輪設定鈕旁顯示外觀調色盤快捷鈕",
       setHeaderTitle: "頂部工具列快捷鈕",
@@ -380,6 +378,7 @@ const nativeState = {
   libId: null,
   loading: null,
   picking: false,
+  pickingColor: false,
 };
 
 function ensureWallpaperNative(quiet) {
@@ -436,7 +435,8 @@ const studio = {
   h: 25,
   s: 95,
   l: 53,
-  colorMode: "rgb",
+  colorMode: "hsl",
+  showHslSliders: true,
   draftColorText: "#F97316",
   dimPct: 48,
   panelPct: 38,
@@ -780,6 +780,89 @@ async function pickWallpaperFlow() {
   }
 }
 
+// 開啟 2D 彩虹光譜「編輯色彩」原生視窗，拖曳時每 65ms 即時同步 Discord 配色，按取消自動恢復原色喔！
+async function pickColorWheelFlow() {
+  if (nativeState.pickingColor) {
+    if (typeof nativeState.libId === "number") {
+      try {
+        phoenix.native.call(nativeState.libId, "start_pick_color", "");
+      } catch (_) {}
+    }
+    return;
+  }
+  const libId = await ensureWallpaperNative(false);
+  if (typeof libId !== "number") return;
+
+  const origHex = studio.hex;
+  nativeState.pickingColor = true;
+  refreshPanelFull();
+  try {
+    const payload = JSON.stringify({
+      hex: studio.hex,
+      lang: IS_EN ? "en" : "zh",
+    });
+    const startReply = phoenix.native.call(libId, "start_pick_color", payload) || "";
+    if (startReply === "BUSY") return;
+    if (startReply !== "STARTED") {
+      if (phoenix.ui && phoenix.ui.toast) {
+        phoenix.ui.toast(T.toastPickFailed + startReply.replace(/^ERR:/, ""));
+      }
+      return;
+    }
+
+    const maxPolls = 9000; // ~10 min max
+    let lastLive = studio.hex;
+    for (let i = 0; i < maxPolls; i++) {
+      if (studio.unloaded) return;
+      if (phoenix.sleep) {
+        await phoenix.sleep(65);
+      } else {
+        break;
+      }
+      if (studio.unloaded) return;
+      const st = phoenix.native.call(libId, "poll_pick_color", "") || "IDLE";
+      if (st === "PENDING") continue;
+      if (st.indexOf("LIVE:") === 0) {
+        const liveHex = normalizeHex(st.slice(5).trim());
+        if (liveHex && liveHex !== lastLive) {
+          lastLive = liveHex;
+          applyAccentColor(liveHex, false, true);
+        }
+        continue;
+      }
+      if (st.indexOf("DONE:") === 0) {
+        const doneHex = normalizeHex(st.slice(5).trim());
+        if (doneHex) {
+          applyAccentColor(doneHex, true, false);
+        }
+        refreshPanelFull();
+        return;
+      }
+      if (st === "CANCEL" || st === "IDLE") {
+        if (studio.hex !== origHex) {
+          applyAccentColor(origHex, false, false);
+        }
+        refreshPanelFull();
+        return;
+      }
+      if (st.indexOf("ERR:") === 0) {
+        if (phoenix.ui && phoenix.ui.toast) {
+          phoenix.ui.toast(T.toastPickFailed + st.slice(4));
+        }
+        return;
+      }
+      return;
+    }
+  } catch (err) {
+    if (phoenix.ui && phoenix.ui.toast) {
+      phoenix.ui.toast(T.toastPickFailed + String(err));
+    }
+  } finally {
+    nativeState.pickingColor = false;
+    refreshPanelFull();
+  }
+}
+
 function clearAppearance() {
   saveNoWallpaperLook(null);
   // 同時清除 .theme.css 與無背景模式透過 setCss 注入的自訂配色，才不會殘留舊色調喔
@@ -915,7 +998,6 @@ function buildPanelSections() {
       {
         label: T.btnApplyColor,
         size: "small",
-        primary: true,
         onPress() {
           const parsed = normalizeHex(studio.draftColorText);
           if (!parsed) {
@@ -927,81 +1009,27 @@ function buildPanelSections() {
         },
       },
       {
-        label: T.btnModeRgb,
+        label: nativeState.pickingColor ? T.btnModeWheelOpen : T.btnModeWheel,
         size: "small",
-        primary: studio.colorMode === "rgb",
+        primary: true,
         onPress() {
-          if (studio.colorMode !== "rgb") {
-            studio.colorMode = "rgb";
-            refreshPanelFull();
-          }
+          void pickColorWheelFlow();
         },
       },
       {
         label: T.btnModeHsl,
         size: "small",
-        primary: studio.colorMode === "hsl",
+        primary: Boolean(studio.showHslSliders),
         onPress() {
-          if (studio.colorMode !== "hsl") {
-            studio.colorMode = "hsl";
-            refreshPanelFull();
-          }
+          studio.showHslSliders = !studio.showHslSliders;
+          refreshPanelFull();
         },
       },
     ],
   });
 
-  // 5. RGB (0-255) or HSL interactive color mixer sliders
-  if (studio.colorMode === "rgb") {
-    sections.push({
-      type: "slider",
-      title: T.rLabel,
-      min: 0,
-      max: 255,
-      step: 1,
-      value: studio.r,
-      readout: `${studio.r}`,
-      onSlide(val) {
-        const next = Math.round(clamp(val, 0, 255));
-        if (next === studio.r) return;
-        studio.r = next;
-        studio.pendingAccent = rgbToHex(studio.r, studio.g, studio.b);
-        scheduleSlideCommit();
-      },
-    });
-    sections.push({
-      type: "slider",
-      title: T.gLabel,
-      min: 0,
-      max: 255,
-      step: 1,
-      value: studio.g,
-      readout: `${studio.g}`,
-      onSlide(val) {
-        const next = Math.round(clamp(val, 0, 255));
-        if (next === studio.g) return;
-        studio.g = next;
-        studio.pendingAccent = rgbToHex(studio.r, studio.g, studio.b);
-        scheduleSlideCommit();
-      },
-    });
-    sections.push({
-      type: "slider",
-      title: T.bLabel,
-      min: 0,
-      max: 255,
-      step: 1,
-      value: studio.b,
-      readout: `${studio.b}`,
-      onSlide(val) {
-        const next = Math.round(clamp(val, 0, 255));
-        if (next === studio.b) return;
-        studio.b = next;
-        studio.pendingAccent = rgbToHex(studio.r, studio.g, studio.b);
-        scheduleSlideCommit();
-      },
-    });
-  } else {
+  // 5. 保留 HSL 調色盤滑桿（色相／飽和度／明度），另顆按鈕改為直接開啟 2D 全彩調色盤喔！
+  if (studio.showHslSliders) {
     sections.push({
       type: "slider",
       title: T.hueLabel,
@@ -1262,73 +1290,19 @@ function toggleStudioPanel() {
   }
 }
 
-let headerBtnRemover = null;
-function syncHeaderButton(show) {
-  if (headerBtnRemover) {
-    try {
-      headerBtnRemover();
-    } catch (_) {}
-    headerBtnRemover = null;
-  }
-  if (show && phoenix.ui && phoenix.ui.addHeaderButton) {
-    try {
-      headerBtnRemover = phoenix.ui.addHeaderButton({
-        icon: "PaintPalette",
-        label: T.headerBtnLabel,
-        priority: 5,
-        onPress: toggleStudioPanel,
-      });
-    } catch (err) {
-      if (phoenix.log && phoenix.log.warn) {
-        phoenix.log.warn("addHeaderButton skipped: " + String(err));
-      }
-    }
-  }
-}
-
-// 在左下角個人列（設定齒輪旁邊）也放一顆顯眼的外觀調色盤快捷鈕，不用記指令喔！
-let accountBtnRemover = null;
-function syncAccountButton(show) {
-  if (accountBtnRemover) {
-    try {
-      accountBtnRemover();
-    } catch (_) {}
-    accountBtnRemover = null;
-  }
-  if (show && phoenix.ui && phoenix.ui.addAccountButton) {
-    try {
-      accountBtnRemover = phoenix.ui.addAccountButton({
-        icon: "PaintPalette",
-        label: T.headerBtnLabel,
-        onPress: toggleStudioPanel,
-      });
-    } catch (err) {
-      if (phoenix.log && phoenix.log.warn) {
-        phoenix.log.warn("addAccountButton skipped: " + String(err));
-      }
-    }
-  }
-}
-
+// 只在「Ember 設定 → 外觀主題」與指令顯示，絕不佔用左下角個人列或聊天頂部列空間喔！
 // 先同步目前啟用中主題的真實配色與暗度，讓設定彈窗一打開就顯示正確數值喔！
 syncFromActiveTheme();
 
+// 把 2D 全彩彩虹調色盤、色碼輸入與浮動 HSL 面板放最前面，點外觀頁的「調色盤」一開就能直接調色喔！
 const settings = phoenix.settings.define({
-  pickWallpaperBtn: {
+  openColorWheel: {
     type: "button",
-    title: T.setPickTitle,
-    description: T.setPickDesc,
+    title: T.setColorWheelTitle,
+    description: T.setColorWheelDesc,
     onPress() {
       syncFromActiveTheme();
-      void pickWallpaperFlow();
-    },
-  },
-  openStudio: {
-    type: "button",
-    title: T.setOpenTitle,
-    description: T.setOpenDesc,
-    onPress() {
-      openStudioPanel();
+      void pickColorWheelFlow();
     },
   },
   accentColor: {
@@ -1355,6 +1329,14 @@ const settings = phoenix.settings.define({
         applyAccentColor(parsed, true, false);
         refreshPanelFull();
       }
+    },
+  },
+  openStudio: {
+    type: "button",
+    title: T.setOpenTitle,
+    description: T.setOpenDesc,
+    onPress() {
+      openStudioPanel();
     },
   },
   dimPercent: {
@@ -1413,22 +1395,13 @@ const settings = phoenix.settings.define({
       refreshPanelFull();
     },
   },
-  showAccountBtn: {
-    type: "switch",
-    title: T.setAccountTitle,
-    description: T.setAccountDesc,
-    default: true,
-    onChange(on) {
-      syncAccountButton(Boolean(on));
-    },
-  },
-  showHeaderBtn: {
-    type: "switch",
-    title: T.setHeaderTitle,
-    description: T.setHeaderDesc,
-    default: true,
-    onChange(on) {
-      syncHeaderButton(Boolean(on));
+  pickWallpaperBtn: {
+    type: "button",
+    title: T.setPickTitle,
+    description: T.setPickDesc,
+    onPress() {
+      syncFromActiveTheme();
+      void pickWallpaperFlow();
     },
   },
   clearThemeBtn: {
@@ -1472,17 +1445,12 @@ if (phoenix.native && typeof phoenix.native.load === "function") {
   void ensureWallpaperNative(true);
 }
 
-syncHeaderButton(Boolean(settings.showHeaderBtn));
-syncAccountButton(Boolean(settings.showAccountBtn));
-
-// 重載插件時乾淨釋放面板與快捷鈕，絕不殘留重複監聽或記憶體洩漏喔
+// 重載插件時乾淨釋放浮動面板，絕不殘留重複監聽或記憶體洩漏喔
 if (typeof phoenix.onUnload === "function") {
   try {
     phoenix.onUnload(() => {
       studio.unloaded = true;
       studio.panelSyncGen++;
-      syncHeaderButton(false);
-      syncAccountButton(false);
       if (studio.panel && studio.panel.close) {
         try {
           studio.panel.close();

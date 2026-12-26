@@ -3816,6 +3816,136 @@ namespace EmberInstaller
             }
         }
 
+        // 動態掃描上游 phoenix.dll v0.8.8 缺少第 4 參數 r9 的 hosted::slider::state_new 呼叫點（零寫死位址，唯一命中才修補）
+        private static bool TryFindSliderStateNewCallSite(byte[] buf, uint textVa, uint textPtr, uint textSize, out uint callRva, out uint slotRva)
+        {
+            callRva = 0;
+            slotRva = 0;
+            int tStart = (int)textPtr;
+            int tEnd = (int)(textPtr + textSize) - 25;
+            int hits = 0;
+            uint foundCall = 0, foundSlot = 0;
+            for (int f = tStart; f <= tEnd; f++)
+            {
+                if (buf[f] != 0x48 || buf[f + 1] != 0x8D || buf[f + 2] != 0x8D) continue;
+                if (buf[f + 7] != 0x4C || buf[f + 8] != 0x8D || buf[f + 9] != 0x85) continue;
+                if (buf[f + 14] != 0xFF || buf[f + 15] != 0x15) continue;
+                if (buf[f + 20] != 0xE9) continue;
+
+                // 確認前方 0xE0 bytes 內有 shufps xmm0, xmm6, 0xff; movss [rbp+disp32], xmm0（slider 初始值寫入特徵）
+                bool hasShuf = false;
+                int backLo = Math.Max(tStart, f - 0xE0);
+                for (int p = backLo; p <= f - 8; p++)
+                {
+                    if (buf[p] == 0x0F && buf[p + 1] == 0xC6 && buf[p + 2] == 0xC6 && buf[p + 3] == 0xFF &&
+                        buf[p + 4] == 0xF3 && buf[p + 5] == 0x0F && buf[p + 6] == 0x11 && buf[p + 7] == 0x85)
+                    {
+                        hasShuf = true;
+                        break;
+                    }
+                }
+                if (!hasShuf) continue;
+
+                uint cRva = textVa + (uint)(f + 14 - tStart);
+                int disp = BitConverter.ToInt32(buf, f + 16);
+                long sRva = (long)(cRva + 6u) + disp;
+                if (sRva <= 0 || sRva >= 0x10000000L) continue;
+                hits++;
+                foundCall = cRva;
+                foundSlot = (uint)sRva;
+            }
+            if (hits == 1)
+            {
+                callRva = foundCall;
+                slotRva = foundSlot;
+                return true;
+            }
+            return false;
+        }
+
+        // 英文版也一併套用上游 hosted::slider::state_new 4 參數修補，避免在 Discord 2.0.102170+ 點開任何含滑桿設定視窗就閃退喔！
+        public static byte[] PatchPhoenixDllSliderCompat(byte[] origBytes, out bool patched)
+        {
+            patched = false;
+            if (origBytes == null || origBytes.Length < 0x1000) return origBytes;
+            if (origBytes[0] != (byte)'M' || origBytes[1] != (byte)'Z') return origBytes;
+            int pe = BitConverter.ToInt32(origBytes, 0x3C);
+            if (pe <= 0 || pe + 24 > origBytes.Length) return origBytes;
+            if (origBytes[pe] != (byte)'P' || origBytes[pe + 1] != (byte)'E') return origBytes;
+            ushort nsec = BitConverter.ToUInt16(origBytes, pe + 6);
+            ushort optSz = BitConverter.ToUInt16(origBytes, pe + 20);
+            int optOff = pe + 24;
+            if (optSz < 112 || optOff + optSz > origBytes.Length) return origBytes;
+            if (BitConverter.ToUInt16(origBytes, optOff) != 0x20B) return origBytes;
+            uint secAlign = BitConverter.ToUInt32(origBytes, optOff + 32);
+            uint fileAlign = BitConverter.ToUInt32(origBytes, optOff + 36);
+            uint sizeOfHeaders = BitConverter.ToUInt32(origBytes, optOff + 60);
+            int secOff = optOff + optSz;
+            if (secOff + (nsec + 1) * 40 > (int)sizeOfHeaders) return origBytes;
+            for (int b = 0; b < 40; b++)
+            {
+                if (origBytes[secOff + nsec * 40 + b] != 0) return origBytes;
+            }
+
+            uint textVa = 0, textPtr = 0, textSize = 0, maxEndVa = 0;
+            for (int i = 0; i < nsec; i++)
+            {
+                int o = secOff + i * 40;
+                int len = 0;
+                while (len < 8 && origBytes[o + len] != 0) len++;
+                string name = Encoding.ASCII.GetString(origBytes, o, len);
+                if (name == ".emberx") return origBytes;
+                uint vs = BitConverter.ToUInt32(origBytes, o + 8);
+                uint va = BitConverter.ToUInt32(origBytes, o + 12);
+                uint rs = BitConverter.ToUInt32(origBytes, o + 16);
+                uint rp = BitConverter.ToUInt32(origBytes, o + 20);
+                uint endVa = va + Math.Max(vs, rs);
+                if (endVa > maxEndVa) maxEndVa = endVa;
+                if (name == ".text") { textVa = va; textPtr = rp; textSize = rs; }
+            }
+            if (textSize < 256) return origBytes;
+
+            uint sliderCallRva, sliderSlotRva;
+            if (!TryFindSliderStateNewCallSite(origBytes, textVa, textPtr, textSize, out sliderCallRva, out sliderSlotRva))
+            {
+                return origBytes;
+            }
+
+            byte[] work = (byte[])origBytes.Clone();
+            uint emberxVa = AlignUpU32(maxEndVa, secAlign);
+            // 9B 精簡跳板：補齊第 4 參數 r9 = r8（有效 &f32）再尾端跳轉至原 hosted::slider::state_new
+            byte[] shim = new byte[9];
+            shim[0] = 0x4D; shim[1] = 0x89; shim[2] = 0xC1; // mov r9, r8
+            shim[3] = 0xFF; shim[4] = 0x25;                 // jmp qword ptr [rip + disp32]
+            Array.Copy(BitConverter.GetBytes((int)((long)sliderSlotRva - (long)(emberxVa + 9u))), 0, shim, 5, 4);
+
+            int callOff = (int)(textPtr + (sliderCallRva - textVa));
+            work[callOff] = 0xE8;
+            Array.Copy(BitConverter.GetBytes((int)((long)emberxVa - (long)(sliderCallRva + 5u))), 0, work, callOff + 1, 4);
+            work[callOff + 5] = 0x90;
+
+            uint rawPtr = AlignUpU32((uint)work.Length, fileAlign);
+            uint rawSize = AlignUpU32((uint)shim.Length, fileAlign);
+            byte[] outBuf = new byte[rawPtr + rawSize];
+            Array.Copy(work, 0, outBuf, 0, work.Length);
+            Array.Copy(shim, 0, outBuf, (int)rawPtr, shim.Length);
+
+            int newSecOff = secOff + nsec * 40;
+            Array.Copy(Encoding.ASCII.GetBytes(".emberx\0"), 0, outBuf, newSecOff, 8);
+            Array.Copy(BitConverter.GetBytes((uint)shim.Length), 0, outBuf, newSecOff + 8, 4);
+            Array.Copy(BitConverter.GetBytes(emberxVa), 0, outBuf, newSecOff + 12, 4);
+            Array.Copy(BitConverter.GetBytes(rawSize), 0, outBuf, newSecOff + 16, 4);
+            Array.Copy(BitConverter.GetBytes(rawPtr), 0, outBuf, newSecOff + 20, 4);
+            Array.Copy(BitConverter.GetBytes(0x60000020u), 0, outBuf, newSecOff + 36, 4);
+
+            Array.Copy(BitConverter.GetBytes((ushort)(nsec + 1)), 0, outBuf, pe + 6, 2);
+            Array.Copy(BitConverter.GetBytes(AlignUpU32(emberxVa + (uint)shim.Length, secAlign)), 0, outBuf, optOff + 56, 4);
+            outBuf[optOff + 64] = 0; outBuf[optOff + 65] = 0; outBuf[optOff + 66] = 0; outBuf[optOff + 67] = 0;
+
+            patched = true;
+            return outBuf;
+        }
+
         private static bool MatchesAsciiAt(byte[] d, int off, string ascii)
         {
             if (off < 0 || off + ascii.Length > d.Length) return false;
@@ -3930,7 +4060,7 @@ namespace EmberInstaller
                 new KeyValuePair<string, string>("Open Themes Folder", "開啟主題資料夾"),
                 new KeyValuePair<string, string>("Auto-update themes", "自動更新主題"),
                 new KeyValuePair<string, string>("Check HTTPS links when Discord starts. Locally edited themes stay unchanged.", "啟動 Discord 時自動檢查 HTTPS 主題連結，本機修改過的主題不會被覆蓋。"),
-                new KeyValuePair<string, string>("Import a .theme.css file or link, or put one in the themes folder.", "點上方「上傳背景 / 調色盤」即可直接上傳本機圖片或調色；亦可匯入 .theme.css 主題檔。"),
+                new KeyValuePair<string, string>("Import a .theme.css file or link, or put one in the themes folder.", "點上方「上傳背景」或「調色盤」即可直接換圖與調色；亦可匯入 .theme.css 主題檔。"),
                 new KeyValuePair<string, string>("Icon packs", "圖示包"),
                 new KeyValuePair<string, string>("Import an icon pack from a link or a file, or put one in the icon-packs folder.", "可從連結或檔案匯入圖示包，或直接放入 icon-packs 資料夾。"),
 
@@ -4646,9 +4776,13 @@ namespace EmberInstaller
                     }
                 }
 
-                // 在計算 `.emberx` 虛擬位址之前先把外觀主題頁快捷按鈕字串放進 `.ember`，確保兩者頁邊界完全一致喔
-                var emberThemeBtnId = addStr("ember-theme-open");
-                var emberThemeBtnLabel = addStr("上傳背景 / 調色盤");
+                // 在計算 `.emberx` 虛擬位址之前先把外觀主題頁雙按鈕與直開選圖字串放進 `.ember`，確保兩者頁邊界完全一致喔
+                var emberUploadBtnId = addStr("ember-theme-upload");
+                var emberUploadBtnLabel = addStr("上傳背景");
+                var emberPaletteBtnId = addStr("ember-theme-palette");
+                var emberPaletteBtnLabel = addStr("調色盤");
+                var emberPluginIdStr = addStr("ember-theme");
+                var emberPickKeyStr = addStr("pickWallpaperBtn");
 
                 // Compute `.emberx` VA right after `.ember`
                 uint emberxVa = AlignUpU32(emberVa + (uint)pool.Count, secAlign);
@@ -4902,8 +5036,34 @@ namespace EmberInstaller
                     sites += 2;
                 }
 
-                // 7. 直接在「Ember 設定 → 外觀主題」頂部工具列加上醒目的「上傳背景 / 調色盤」原生按鈕！
-                //    點擊後會呼叫底層原生 SettingsAction::OpenPlugin("ember-theme")，立刻跳出背景上傳＋2D 調色盤＋RGB 浮動面板設定視窗喔
+                // 6b. 修復上游 phoenix.dll v0.8.8 在 Discord 2.0.102170+ 開啟任何含滑桿設定視窗即閃退的 ABI 錯誤！
+                //     上游呼叫 hosted::slider::state_new 時漏傳第 4 參數 r9（&f32），導致 Discord.exe 讀取無效指標 0xC0000005；
+                //     在這裡用 9B 跳板補齊 mov r9, r8 再尾端跳轉，一次徹底修好調色盤、主題齒輪與所有插件滑桿！
+                {
+                    uint sliderCallRva, sliderSlotRva;
+                    if (TryFindSliderStateNewCallSite(work, textVa, textPtr, textSize, out sliderCallRva, out sliderSlotRva))
+                    {
+                        while ((code.Count & 15) != 0) code.Add(0xCC);
+                        uint sliderFixVa = emberxVa + (uint)code.Count;
+                        code.AddRange(new byte[] { 0x4D, 0x89, 0xC1 });       // mov r9, r8
+                        int jmpSlotPos = code.Count + 2;
+                        code.AddRange(new byte[] { 0xFF, 0x25, 0, 0, 0, 0 }); // jmp qword ptr [rip + sliderSlotRva]
+                        byte[] slotRelB = BitConverter.GetBytes((int)((long)sliderSlotRva - (long)(emberxVa + (uint)code.Count)));
+                        for (int i = 0; i < 4; i++) code[jmpSlotPos + i] = slotRelB[i];
+
+                        trampCode = code.ToArray();
+
+                        int sCallOff = (int)(textPtr + (sliderCallRva - textVa));
+                        work[sCallOff] = 0xE8;
+                        Array.Copy(BitConverter.GetBytes((int)((long)sliderFixVa - (long)(sliderCallRva + 5u))), 0, work, sCallOff + 1, 4);
+                        work[sCallOff + 5] = 0x90;
+                        sites++;
+                    }
+                }
+
+                // 7. 在「Ember 設定 → 外觀主題」頂部工具列獨立拆分兩個原生按鈕：「上傳背景」與「調色盤」！
+                //    「上傳背景」點擊直接呼出 Windows 原生圖片上傳視窗（零多餘彈窗）；
+                //    「調色盤」點擊開啟已徹底修復滑桿閃退的 2D 全彩調色盤＋色碼輸入＋RGB 浮動面板設定視窗喔！
                 {
                     uint themesImportUrlLea = 0;
                     foreach (uint r in findRvas("sunbird-theme-import-url"))
@@ -4914,6 +5074,7 @@ namespace EmberInstaller
                     uint themesImportUrlCallRva = 0, iconButtonTarget = 0;
                     uint allocActionSlotTarget = 0, actionButtonTarget = 0, actionVtableRva = 0;
                     uint gpuiAllocOff = 0, gpuiDivChildBtnOff = 0, rustAllocTarget = 0;
+                    uint takeActionCallRva = 0, takeActionTarget = 0, pressPluginBtnTarget = 0;
 
                     if (themesImportUrlLea != 0 && anchorReloadAll != 0)
                     {
@@ -5075,12 +5236,123 @@ namespace EmberInstaller
                                 break;
                             }
                         }
+
+                        // (d) 動態定位 actionVtable::call 內的 take_action 呼叫點，以及 press_plugin_setting_button（直開背景選圖）
+                        if (actionVtableRva != 0)
+                        {
+                            int vtOff = (int)(rdataPtr + (actionVtableRva - rdataVa));
+                            ulong vtCallAbs = BitConverter.ToUInt64(work, vtOff + 24);
+                            if (vtCallAbs >= imageBase + textVa && vtCallAbs + 0x48 < imageBase + textVa + textSize)
+                            {
+                                uint vtCallRva = (uint)(vtCallAbs - imageBase);
+                                int vcOff = (int)(textPtr + (vtCallRva - textVa));
+                                for (int k = vcOff; k <= vcOff + 0x38; k++)
+                                {
+                                    if (work[k] == 0x48 && work[k + 1] == 0x8B && work[k + 2] == 0x11 &&
+                                        work[k + 3] == 0x48 && work[k + 4] == 0x8D && work[k + 5] == 0x4D && work[k + 6] == 0xB0 &&
+                                        work[k + 7] == 0xE8 && work[k + 12] == 0x90 &&
+                                        work[k + 13] == 0x48 && work[k + 14] == 0x83 && work[k + 15] == 0x7D &&
+                                        work[k + 16] == 0xB0 && work[k + 17] == 0xFF)
+                                    {
+                                        uint cVa = textVa + (uint)(k + 7 - textPtr);
+                                        long dst = (long)(cVa + 5) + BitConverter.ToInt32(work, k + 8);
+                                        if (dst >= textVa && dst < (long)textVa + textSize)
+                                        {
+                                            takeActionCallRva = cVa;
+                                            takeActionTarget = (uint)dst;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+
+                            // 唯一特徵定位插件設定按鈕觸發函式 press_plugin_setting_button(plugin_ptr, plugin_len, key_ptr, key_len)
+                            byte[] pressTailPat = new byte[]
+                            {
+                                0x4C, 0x8B, 0x43, 0x20, 0x4C, 0x8B, 0x4B, 0x28,
+                                0x48, 0x89, 0xF1, 0x48, 0x89, 0xFA, 0x48, 0x83,
+                                0xC4, 0x38, 0x5B, 0x5D, 0x5F, 0x5E, 0x41, 0x5E, 0x41, 0x5F, 0xE9
+                            };
+                            int pressHits = 0;
+                            uint pressCand = 0;
+                            int pLim = textMax - pressTailPat.Length - 4;
+                            for (int f = textMin; f <= pLim; f++)
+                            {
+                                if (work[f] != 0x4C || work[f + 1] != 0x8B || work[f + 2] != 0x43) continue;
+                                bool ok = true;
+                                for (int j = 3; j < pressTailPat.Length; j++)
+                                {
+                                    if (work[f + j] != pressTailPat[j]) { ok = false; break; }
+                                }
+                                if (!ok) continue;
+                                int jmpOff = f + pressTailPat.Length - 1;
+                                uint jmpVa = textVa + (uint)(jmpOff - textPtr);
+                                long dst = (long)(jmpVa + 5) + BitConverter.ToInt32(work, jmpOff + 1);
+                                if (dst >= textVa && dst + 10 < (long)textVa + textSize)
+                                {
+                                    int dOff = (int)(textPtr + ((uint)dst - textVa));
+                                    if (work[dOff] == 0x55 && work[dOff + 1] == 0x41 && work[dOff + 2] == 0x56 &&
+                                        work[dOff + 3] == 0x56 && work[dOff + 4] == 0x57 && work[dOff + 5] == 0x53 &&
+                                        work[dOff + 6] == 0x48 && work[dOff + 7] == 0x83 && work[dOff + 8] == 0xEC && work[dOff + 9] == 0x40)
+                                    {
+                                        pressHits++;
+                                        pressCand = (uint)dst;
+                                    }
+                                }
+                            }
+                            if (pressHits == 1) pressPluginBtnTarget = pressCand;
+                        }
                     }
 
                     if (themesImportUrlCallRva != 0 && iconButtonTarget != 0 &&
                         allocActionSlotTarget != 0 && actionButtonTarget != 0 && actionVtableRva != 0 &&
                         gpuiAllocOff != 0 && gpuiDivChildBtnOff != 0 && rustAllocTarget != 0)
                     {
+                        bool canDirectUpload = (takeActionCallRva != 0 && takeActionTarget != 0 && pressPluginBtnTarget != 0);
+
+                        if (canDirectUpload)
+                        {
+                            // take_action_ember_hook: 攔截專屬魔法編號 EMBERUP1，直接呼出 ember-theme.pickWallpaperBtn 原生選圖視窗！
+                            while ((code.Count & 15) != 0) code.Add(0xCC);
+                            uint takeHookVa = emberxVa + (uint)code.Count;
+
+                            code.AddRange(new byte[] { 0x48, 0xB8, 0x31, 0x50, 0x55, 0x52, 0x45, 0x42, 0x4D, 0x45 }); // mov rax, 0x454D424552555031 ("EMBERUP1")
+                            code.AddRange(new byte[] { 0x48, 0x39, 0xC2 });                                           // cmp rdx, rax
+                            code.AddRange(new byte[] { 0x74, 0x05 });                                                 // je +5 (.do_upload)
+                            int jmpTakePos = code.Count + 1;
+                            code.AddRange(new byte[] { 0xE9, 0, 0, 0, 0 });                                           // jmp takeActionTarget
+                            byte[] jmpTakeB = BitConverter.GetBytes((int)((long)takeActionTarget - (long)(emberxVa + (uint)code.Count)));
+                            for (int i = 0; i < 4; i++) code[jmpTakePos + i] = jmpTakeB[i];
+
+                            // .do_upload: 保持 16-byte 對齊並預留 32B Win64 shadow space
+                            code.Add(0x53);                                                                           // push rbx
+                            code.AddRange(new byte[] { 0x48, 0x83, 0xEC, 0x20 });                                     // sub rsp, 0x20
+                            code.AddRange(new byte[] { 0x48, 0x89, 0xCB });                                           // mov rbx, rcx (save sret)
+                            int pIdLeaPos = code.Count + 3;
+                            code.AddRange(new byte[] { 0x48, 0x8D, 0x0D, 0, 0, 0, 0 });                               // lea rcx, [rip + "ember-theme"]
+                            byte[] pIdDispB = BitConverter.GetBytes((int)((long)emberPluginIdStr.Key - (long)(emberxVa + (uint)code.Count)));
+                            for (int i = 0; i < 4; i++) code[pIdLeaPos + i] = pIdDispB[i];
+                            code.Add(0xBA);                                                                           // mov edx, len("ember-theme")
+                            code.AddRange(BitConverter.GetBytes(emberPluginIdStr.Value));
+                            int pKeyLeaPos = code.Count + 3;
+                            code.AddRange(new byte[] { 0x4C, 0x8D, 0x05, 0, 0, 0, 0 });                               // lea r8, [rip + "pickWallpaperBtn"]
+                            byte[] pKeyDispB = BitConverter.GetBytes((int)((long)emberPickKeyStr.Key - (long)(emberxVa + (uint)code.Count)));
+                            for (int i = 0; i < 4; i++) code[pKeyLeaPos + i] = pKeyDispB[i];
+                            code.AddRange(new byte[] { 0x41, 0xB9 });                                                 // mov r9d, len("pickWallpaperBtn")
+                            code.AddRange(BitConverter.GetBytes(emberPickKeyStr.Value));
+                            int pressCallPos = code.Count + 1;
+                            code.AddRange(new byte[] { 0xE8, 0, 0, 0, 0 });                                           // call pressPluginBtnTarget
+                            byte[] pressRelB = BitConverter.GetBytes((int)((long)pressPluginBtnTarget - (long)(emberxVa + (uint)code.Count)));
+                            for (int i = 0; i < 4; i++) code[pressCallPos + i] = pressRelB[i];
+                            code.AddRange(new byte[] { 0x48, 0xC7, 0x03, 0xFF, 0xFF, 0xFF, 0xFF });                   // mov qword ptr [rbx], -1 (Option::None)
+                            code.AddRange(new byte[] { 0x48, 0x83, 0xC4, 0x20, 0x5B, 0xC3 });                         // add rsp, 0x20; pop rbx; ret
+
+                            int tkOff = (int)(textPtr + (takeActionCallRva - textVa));
+                            int tkRel = (int)((long)takeHookVa - (long)(takeActionCallRva + 5));
+                            Array.Copy(BitConverter.GetBytes(tkRel), 0, work, tkOff + 1, 4);
+                            sites++;
+                        }
+
                         while ((code.Count & 15) != 0) code.Add(0xCC);
                         uint themesBtnTrampVa = emberxVa + (uint)code.Count;
 
@@ -5092,7 +5364,7 @@ namespace EmberInstaller
                         code.AddRange(new byte[] { 0x4D, 0x89, 0xC6 });                                           // mov r14, r8
                         code.AddRange(new byte[] { 0x4D, 0x89, 0xCF });                                           // mov r15, r9
 
-                        var jzTailPatches = new List<int>(5);
+                        var jzTailPatches = new List<int>(8);
                         // 防呆檢查：gpui_ctx、row_div、alloc_or_oom、div_child_button 任一為空即安全跳回原按鈕
                         code.AddRange(new byte[] { 0x4D, 0x85, 0xED });                                           // test r13, r13
                         jzTailPatches.Add(code.Count + 2);
@@ -5111,7 +5383,69 @@ namespace EmberInstaller
                         jzTailPatches.Add(code.Count + 2);
                         code.AddRange(new byte[] { 0x0F, 0x84, 0, 0, 0, 0 });                                     // jz .tail
 
-                        // 配置 11 bytes 的 Rust String("ember-theme") 交由原生 SettingsAction::OpenPlugin 接管生命週期
+                        // 共用小幫手：在 row_div(rbx) 塞入一顆按鈕（前置已備好 rsi = slot_handle/magic）
+                        Action<KeyValuePair<uint, int>, KeyValuePair<uint, int>, byte> emitPushActionButton = delegate(
+                            KeyValuePair<uint, int> btnId, KeyValuePair<uint, int> btnLabel, byte variant)
+                        {
+                            code.AddRange(new byte[] { 0xB9, 0x08, 0x00, 0x00, 0x00 });                               // mov ecx, 8
+                            code.AddRange(new byte[] { 0xBA, 0x18, 0x00, 0x00, 0x00 });                               // mov edx, 24
+                            code.AddRange(new byte[] { 0x41, 0xFF, 0x95 });                                           // call [r13 + gpuiAllocOff]
+                            code.AddRange(BitConverter.GetBytes(gpuiAllocOff));
+                            code.AddRange(new byte[] { 0x48, 0x85, 0xC0 });                                           // test rax, rax
+                            jzTailPatches.Add(code.Count + 2);
+                            code.AddRange(new byte[] { 0x0F, 0x84, 0, 0, 0, 0 });                                     // jz .tail
+                            code.AddRange(new byte[] { 0x48, 0xC7, 0x00, 0x01, 0x00, 0x00, 0x00 });                   // mov qword [rax], 1
+                            code.AddRange(new byte[] { 0x48, 0xC7, 0x40, 0x08, 0x01, 0x00, 0x00, 0x00 });             // mov qword [rax+8], 1
+                            code.AddRange(new byte[] { 0x48, 0x89, 0x70, 0x10 });                                     // mov [rax+16], rsi
+
+                            code.AddRange(new byte[] { 0x48, 0x89, 0x44, 0x24, 0x48 });                               // mov [rsp+0x48], rax (arc)
+                            int vtLeaPos = code.Count + 3;
+                            code.AddRange(new byte[] { 0x48, 0x8D, 0x05, 0, 0, 0, 0 });                               // lea rax, [rip+actionVtableRva]
+                            byte[] vtDispB = BitConverter.GetBytes((int)((long)actionVtableRva - (long)(emberxVa + (uint)code.Count)));
+                            for (int i = 0; i < 4; i++) code[vtLeaPos + i] = vtDispB[i];
+                            code.AddRange(new byte[] { 0x48, 0x89, 0x44, 0x24, 0x40 });                               // mov [rsp+0x40], rax (vtable)
+                            code.AddRange(new byte[] { 0xC6, 0x44, 0x24, 0x38, 0x01 });                               // size = 1 (Small, 32px)
+                            code.AddRange(new byte[] { 0xC6, 0x44, 0x24, 0x30, variant });                            // variant (0=Primary, 1=Secondary)
+                            code.AddRange(new byte[] { 0x48, 0xC7, 0x44, 0x24, 0x28 });                               // mov qword [rsp+0x28], labelLen
+                            code.AddRange(BitConverter.GetBytes(btnLabel.Value));
+                            int lblLeaPos = code.Count + 3;
+                            code.AddRange(new byte[] { 0x48, 0x8D, 0x05, 0, 0, 0, 0 });                               // lea rax, [rip+labelRva]
+                            byte[] lblDispB = BitConverter.GetBytes((int)((long)btnLabel.Key - (long)(emberxVa + (uint)code.Count)));
+                            for (int i = 0; i < 4; i++) code[lblLeaPos + i] = lblDispB[i];
+                            code.AddRange(new byte[] { 0x48, 0x89, 0x44, 0x24, 0x20 });                               // mov [rsp+0x20], rax
+                            code.AddRange(new byte[] { 0x41, 0xB9 });                                                 // mov r9d, idLen
+                            code.AddRange(BitConverter.GetBytes(btnId.Value));
+                            int idLeaPos = code.Count + 3;
+                            code.AddRange(new byte[] { 0x4C, 0x8D, 0x05, 0, 0, 0, 0 });                               // lea r8, [rip+idRva]
+                            byte[] idDispB = BitConverter.GetBytes((int)((long)btnId.Key - (long)(emberxVa + (uint)code.Count)));
+                            for (int i = 0; i < 4; i++) code[idLeaPos + i] = idDispB[i];
+                            code.AddRange(new byte[] { 0x4C, 0x89, 0xEA });                                           // mov rdx, r13 (gpui_ctx)
+                            code.AddRange(new byte[] { 0x48, 0x8D, 0x8C, 0x24, 0x80, 0x01, 0x00, 0x00 });             // lea rcx, [rsp+0x180]
+                            int abCallPos = code.Count + 1;
+                            code.AddRange(new byte[] { 0xE8, 0, 0, 0, 0 });                                           // call actionButtonTarget
+                            byte[] abRelB = BitConverter.GetBytes((int)((long)actionButtonTarget - (long)(emberxVa + (uint)code.Count)));
+                            for (int i = 0; i < 4; i++) code[abCallPos + i] = abRelB[i];
+
+                            code.AddRange(new byte[] { 0x48, 0x8D, 0xBC, 0x24, 0x80, 0x00, 0x00, 0x00 });             // lea rdi, [rsp+0x80]
+                            code.AddRange(new byte[] { 0x31, 0xC0, 0xB9, 0x20, 0x00, 0x00, 0x00, 0xFC, 0xF3, 0x48, 0xAB }); // xor eax; mov ecx,32; cld; rep stosq
+                            code.AddRange(new byte[] { 0x48, 0x8D, 0x8C, 0x24, 0x80, 0x00, 0x00, 0x00 });             // lea rcx, [rsp+0x80]
+                            code.AddRange(new byte[] { 0x48, 0x89, 0xDA });                                           // mov rdx, rbx
+                            code.AddRange(new byte[] { 0x4C, 0x8D, 0x84, 0x24, 0x80, 0x01, 0x00, 0x00 });             // lea r8, [rsp+0x180]
+                            code.AddRange(new byte[] { 0x41, 0xFF, 0x95 });                                           // call [r13 + gpuiDivChildBtnOff]
+                            code.AddRange(BitConverter.GetBytes(gpuiDivChildBtnOff));
+                            code.AddRange(new byte[] { 0x48, 0x89, 0xDF });                                           // mov rdi, rbx
+                            code.AddRange(new byte[] { 0x48, 0x8D, 0xB4, 0x24, 0x80, 0x00, 0x00, 0x00 });             // lea rsi, [rsp+0x80]
+                            code.AddRange(new byte[] { 0xB9, 0x20, 0x00, 0x00, 0x00, 0xFC, 0xF3, 0x48, 0xA5 });       // mov ecx,32; cld; rep movsq
+                        };
+
+                        // 按鈕 1：「上傳背景」（Primary 藍色）-> 點擊直接彈出 Windows 選圖視窗！
+                        if (canDirectUpload)
+                        {
+                            code.AddRange(new byte[] { 0x48, 0xBE, 0x31, 0x50, 0x55, 0x52, 0x45, 0x42, 0x4D, 0x45 }); // mov rsi, 0x454D424552555031 ("EMBERUP1")
+                            emitPushActionButton(emberUploadBtnId, emberUploadBtnLabel, 0x00);
+                        }
+
+                        // 按鈕 2：「調色盤」（Secondary 框線）-> 點擊開啟原生 2D 調色盤＋色碼輸入＋RGB 浮動面板設定視窗！
                         code.AddRange(new byte[] { 0x31, 0xD2 });                                                 // xor edx, edx
                         code.AddRange(new byte[] { 0x41, 0xB8, 0x0B, 0x00, 0x00, 0x00 });                         // mov r8d, 11
                         int allocCallPos = code.Count + 1;
@@ -5127,8 +5461,7 @@ namespace EmberInstaller
                         code.AddRange(new byte[] { 0x66, 0xC7, 0x40, 0x08, 0x65, 0x6D });                         // mov word [rax+8], "em"
                         code.AddRange(new byte[] { 0xC6, 0x40, 0x0A, 0x65 });                                     // mov byte [rax+10], 'e'
 
-                        // 填妥 48B SettingsAction::OpenPlugin("ember-theme") 於 [rsp+0x50]
-                        code.AddRange(new byte[] { 0x48, 0xB9, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80 }); // mov rcx, tag 6
+                        code.AddRange(new byte[] { 0x48, 0xB9, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80 }); // mov rcx, tag 6 (OpenPlugin)
                         code.AddRange(new byte[] { 0x48, 0x89, 0x4C, 0x24, 0x50 });                               // mov [rsp+0x50], rcx
                         code.AddRange(new byte[] { 0x48, 0xC7, 0x44, 0x24, 0x58, 0x0B, 0x00, 0x00, 0x00 });       // mov qword [rsp+0x58], 11
                         code.AddRange(new byte[] { 0x48, 0x89, 0x44, 0x24, 0x60 });                               // mov [rsp+0x60], rax
@@ -5144,55 +5477,7 @@ namespace EmberInstaller
                         for (int i = 0; i < 4; i++) code[slotCallPos + i] = slotRelB[i];
                         code.AddRange(new byte[] { 0x48, 0x89, 0xC6 });                                           // mov rsi, rax (slot_handle)
 
-                        // 以 Discord 原生配置器建立 Arc<u64>(slot_handle)
-                        code.AddRange(new byte[] { 0xB9, 0x08, 0x00, 0x00, 0x00 });                               // mov ecx, 8
-                        code.AddRange(new byte[] { 0xBA, 0x18, 0x00, 0x00, 0x00 });                               // mov edx, 24
-                        code.AddRange(new byte[] { 0x41, 0xFF, 0x95 });                                           // call [r13 + gpuiAllocOff]
-                        code.AddRange(BitConverter.GetBytes(gpuiAllocOff));
-                        code.AddRange(new byte[] { 0x48, 0xC7, 0x00, 0x01, 0x00, 0x00, 0x00 });                   // mov qword [rax], 1
-                        code.AddRange(new byte[] { 0x48, 0xC7, 0x40, 0x08, 0x01, 0x00, 0x00, 0x00 });             // mov qword [rax+8], 1
-                        code.AddRange(new byte[] { 0x48, 0x89, 0x70, 0x10 });                                     // mov [rax+16], rsi
-
-                        // 呼叫原生 action_button 建立 Primary 藍色「上傳背景 / 調色盤」按鈕於 [rsp+0x180] (2048B)
-                        code.AddRange(new byte[] { 0x48, 0x89, 0x44, 0x24, 0x48 });                               // mov [rsp+0x48], rax (arc)
-                        int vtLeaPos = code.Count + 3;
-                        code.AddRange(new byte[] { 0x48, 0x8D, 0x05, 0, 0, 0, 0 });                               // lea rax, [rip+actionVtableRva]
-                        byte[] vtDispB = BitConverter.GetBytes((int)((long)actionVtableRva - (long)(emberxVa + (uint)code.Count)));
-                        for (int i = 0; i < 4; i++) code[vtLeaPos + i] = vtDispB[i];
-                        code.AddRange(new byte[] { 0x48, 0x89, 0x44, 0x24, 0x40 });                               // mov [rsp+0x40], rax (vtable)
-                        code.AddRange(new byte[] { 0xC6, 0x44, 0x24, 0x38, 0x01 });                               // size = 1 (Small, 32px)
-                        code.AddRange(new byte[] { 0xC6, 0x44, 0x24, 0x30, 0x00 });                               // variant = 0 (Primary Blurple)
-                        code.AddRange(new byte[] { 0x48, 0xC7, 0x44, 0x24, 0x28 });                               // mov qword [rsp+0x28], labelLen
-                        code.AddRange(BitConverter.GetBytes(emberThemeBtnLabel.Value));
-                        int lblLeaPos = code.Count + 3;
-                        code.AddRange(new byte[] { 0x48, 0x8D, 0x05, 0, 0, 0, 0 });                               // lea rax, [rip+labelRva]
-                        byte[] lblDispB = BitConverter.GetBytes((int)((long)emberThemeBtnLabel.Key - (long)(emberxVa + (uint)code.Count)));
-                        for (int i = 0; i < 4; i++) code[lblLeaPos + i] = lblDispB[i];
-                        code.AddRange(new byte[] { 0x48, 0x89, 0x44, 0x24, 0x20 });                               // mov [rsp+0x20], rax
-                        code.AddRange(new byte[] { 0x41, 0xB9 });                                                 // mov r9d, idLen
-                        code.AddRange(BitConverter.GetBytes(emberThemeBtnId.Value));
-                        int idLeaPos = code.Count + 3;
-                        code.AddRange(new byte[] { 0x4C, 0x8D, 0x05, 0, 0, 0, 0 });                               // lea r8, [rip+idRva]
-                        byte[] idDispB = BitConverter.GetBytes((int)((long)emberThemeBtnId.Key - (long)(emberxVa + (uint)code.Count)));
-                        for (int i = 0; i < 4; i++) code[idLeaPos + i] = idDispB[i];
-                        code.AddRange(new byte[] { 0x4C, 0x89, 0xEA });                                           // mov rdx, r13 (gpui_ctx)
-                        code.AddRange(new byte[] { 0x48, 0x8D, 0x8C, 0x24, 0x80, 0x01, 0x00, 0x00 });             // lea rcx, [rsp+0x180]
-                        int abCallPos = code.Count + 1;
-                        code.AddRange(new byte[] { 0xE8, 0, 0, 0, 0 });                                           // call actionButtonTarget
-                        byte[] abRelB = BitConverter.GetBytes((int)((long)actionButtonTarget - (long)(emberxVa + (uint)code.Count)));
-                        for (int i = 0; i < 4; i++) code[abCallPos + i] = abRelB[i];
-
-                        // 清空 256B new_div_buf([rsp+0x80]) -> 呼叫 div_child_button 加入 row_div(rbx) -> 寫回 rbx
-                        code.AddRange(new byte[] { 0x48, 0x8D, 0xBC, 0x24, 0x80, 0x00, 0x00, 0x00 });             // lea rdi, [rsp+0x80]
-                        code.AddRange(new byte[] { 0x31, 0xC0, 0xB9, 0x20, 0x00, 0x00, 0x00, 0xFC, 0xF3, 0x48, 0xAB }); // xor eax; mov ecx,32; cld; rep stosq
-                        code.AddRange(new byte[] { 0x48, 0x8D, 0x8C, 0x24, 0x80, 0x00, 0x00, 0x00 });             // lea rcx, [rsp+0x80]
-                        code.AddRange(new byte[] { 0x48, 0x89, 0xDA });                                           // mov rdx, rbx
-                        code.AddRange(new byte[] { 0x4C, 0x8D, 0x84, 0x24, 0x80, 0x01, 0x00, 0x00 });             // lea r8, [rsp+0x180]
-                        code.AddRange(new byte[] { 0x41, 0xFF, 0x95 });                                           // call [r13 + gpuiDivChildBtnOff]
-                        code.AddRange(BitConverter.GetBytes(gpuiDivChildBtnOff));
-                        code.AddRange(new byte[] { 0x48, 0x89, 0xDF });                                           // mov rdi, rbx
-                        code.AddRange(new byte[] { 0x48, 0x8D, 0xB4, 0x24, 0x80, 0x00, 0x00, 0x00 });             // lea rsi, [rsp+0x80]
-                        code.AddRange(new byte[] { 0xB9, 0x20, 0x00, 0x00, 0x00, 0xFC, 0xF3, 0x48, 0xA5 });       // mov ecx,32; cld; rep movsq
+                        emitPushActionButton(emberPaletteBtnId, emberPaletteBtnLabel, canDirectUpload ? (byte)0x01 : (byte)0x00);
 
                         // .tail: 完整還原暫存器與堆疊並尾端跳回原版 icon_button
                         int lblTail = code.Count;
@@ -5533,7 +5818,7 @@ namespace EmberInstaller
             string dllDest = Path.Combine(install.AppDir, "phoenix.dll");
             string dllOrig = Path.Combine(install.AppDir, "phoenix.dll.orig");
             string stampPath = Path.Combine(install.AppDir, "phxcord-version.txt");
-            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh7" : "en1");
+            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh8" : "en2");
             bool needDll = repair || !File.Exists(dllDest) ||
                 !File.Exists(stampPath) ||
                 !string.Equals(File.ReadAllText(stampPath).Trim(), desiredStamp, StringComparison.Ordinal);
@@ -5610,11 +5895,16 @@ namespace EmberInstaller
                 // Prevent false-alarm "Sunbird - Patch Error (access_gate)" popup on Discord 2.0.101989+
                 NormalizeAccessGateHealthSeverity(dllBytes);
 
-                // 套用繁體中文化補丁（已完整修補所有重複暫存器與索引定址長度，不會再發生 UTF-8 截斷閃退囉！）
+                // 套用繁體中文化與滑桿閃退修補（英文版也同步套用上游 hosted::slider::state_new 4 參數修補，雙語都不閃退喔！）
                 if (zh)
                 {
                     int zhSites;
                     dllBytes = LocalizePhoenixDllZh(dllBytes, out zhSites);
+                }
+                else
+                {
+                    bool enSliderFixed;
+                    dllBytes = PatchPhoenixDllSliderCompat(dllBytes, out enSliderFixed);
                 }
 
                 // 只有底層引擎版本升級或 locators.json 損毀時才重建定位快取，同版本更新保留快取可省下啟動時 3～8 秒掃描卡頓喔！
@@ -6672,7 +6962,16 @@ namespace EmberInstaller
                             Console.Error.WriteLine("FAIL: NormalizeAccessGateHealthSeverity was not idempotent");
                             return 9;
                         }
-                        // Verify LocalizePhoenixDllZh appends .ember cleanly, is idempotent, and loads live via Windows PE loader
+                        // Verify PatchPhoenixDllSliderCompat (EN path) is idempotent too
+                        bool enFixed1, enFixed2;
+                        byte[] dllEnCompat = CoreEngine.PatchPhoenixDllSliderCompat(dllCopy, out enFixed1);
+                        CoreEngine.PatchPhoenixDllSliderCompat(dllEnCompat, out enFixed2);
+                        if (enFixed2)
+                        {
+                            Console.Error.WriteLine("FAIL: PatchPhoenixDllSliderCompat was not idempotent");
+                            return 9;
+                        }
+                        // Verify LocalizePhoenixDllZh appends .ember/.emberx cleanly, is idempotent, and loads live via Windows PE loader
                         int zhSites;
                         byte[] dllZh = CoreEngine.LocalizePhoenixDllZh(dllCopy, out zhSites);
                         int zhSites2;
