@@ -1114,7 +1114,7 @@ static DWORD WINAPI color_picker_worker(LPVOID param) {
         wc.style = CS_HREDRAW | CS_VREDRAW;
         wc.lpfnWndProc = color_picker_wndproc;
         wc.hInstance = hmod;
-        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); // IDC_ARROW (Unicode)
         wc.lpszClassName = cls_name;
         RegisterClassExW(&wc);
 
