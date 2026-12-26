@@ -24,7 +24,7 @@ jobs:
       - name: Compile ember-wallpaper-windows-x86_64.dll
         shell: cmd
         run: |
-          cl /nologo /O2 /MT /EHsc /utf-8 /LD native\ember-wallpaper\ember_wallpaper.cpp /Fe:ember-wallpaper-windows-x86_64.dll /link comdlg32.lib gdiplus.lib ole32.lib user32.lib
+          cl /nologo /O2 /MT /EHsc /utf-8 /LD native\ember-wallpaper\ember_wallpaper.cpp /Fe:ember-wallpaper-windows-x86_64.dll /link comdlg32.lib gdi32.lib gdiplus.lib ole32.lib user32.lib
 
       - name: Verify exports & compute SHA-256
         shell: pwsh

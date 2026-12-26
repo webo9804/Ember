@@ -7,12 +7,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
 #include <string>
 #include <vector>
 #include <atomic>
 #include <mutex>
 
 #pragma comment(lib, "comdlg32.lib")
+#pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "user32.lib")
@@ -39,6 +41,16 @@ static std::mutex g_mu;
 static std::string g_home_utf8;
 static std::string g_status = "IDLE";
 static std::atomic<bool> g_picking(false);
+
+// 2D 全彩彩虹調色盤（「編輯色彩」）的獨立執行緒與即時預覽狀態喔
+static std::mutex g_color_mu;
+static std::string g_color_status = "IDLE";
+static std::string g_color_live_hex;
+static bool g_color_dirty = false;
+static std::atomic<bool> g_color_picking(false);
+static std::atomic<HWND> g_color_hwnd(nullptr);
+static std::atomic<bool> g_unloading(false);
+static HANDLE g_color_thread = nullptr;
 
 static void home_reply_cb(void* slot, const uint8_t* bytes, size_t len) {
     if (!slot || !bytes || len == 0) return;
@@ -397,16 +409,21 @@ static DWORD WINAPI pick_worker(LPVOID param) {
         std::vector<uint8_t> final_bytes;
         bool saved_img = false;
 
-        // Decode with GDI+ to validate & optimize >2560px or heavy opaque PNGs (>2 MB)
+        // Decode with GDI+ to validate & optimize oversized images (RAM-aware 1920px cap on <=8.5GB systems)
         Gdiplus::Bitmap src_bmp(file_buf);
         if (src_bmp.GetLastStatus() == Gdiplus::Ok && src_bmp.GetWidth() > 0 && src_bmp.GetHeight() > 0) {
-            const UINT MAX_EDGE = 2560;
+            MEMORYSTATUSEX msx = {};
+            msx.dwLength = sizeof(msx);
+            bool low_ram = (GlobalMemoryStatusEx(&msx) && msx.ullTotalPhys > 0 &&
+                            (double)msx.ullTotalPhys <= 8.5 * 1024.0 * 1024.0 * 1024.0);
+            const UINT MAX_EDGE = low_ram ? 1920 : 2560;
+            const size_t PNG_CAP = low_ram ? (1024 * 1024) : (2 * 1024 * 1024);
             UINT w = src_bmp.GetWidth();
             UINT h = src_bmp.GetHeight();
             Gdiplus::PixelFormat pf = src_bmp.GetPixelFormat();
             bool has_alpha = ((pf & PixelFormatAlpha) != 0) && (pf != PixelFormat32bppRGB);
             bool too_big = (w > MAX_EDGE || h > MAX_EDGE);
-            bool heavy_png = (is_png && raw.size() > 2 * 1024 * 1024 && !has_alpha);
+            bool heavy_png = (is_png && raw.size() > PNG_CAP && !has_alpha);
 
             if ((is_png || is_jpg) && !too_big && !heavy_png) {
                 final_bytes = std::move(raw);
@@ -539,6 +556,645 @@ static DWORD WINAPI pick_worker(LPVOID param) {
     return 0;
 }
 
+// ==================== 2D 全彩彩虹調色盤（「編輯色彩」）原生視窗 ====================
+
+static inline double clamp_d(double v, double lo, double hi) {
+    return v < lo ? lo : (v > hi ? hi : v);
+}
+
+static void hsv_to_rgb(double h, double s, double v, uint8_t& r, uint8_t& g, uint8_t& b) {
+    h = fmod(h, 360.0);
+    if (h < 0.0) h += 360.0;
+    s = clamp_d(s, 0.0, 1.0);
+    v = clamp_d(v, 0.0, 1.0);
+    double c = v * s;
+    double x = c * (1.0 - fabs(fmod(h / 60.0, 2.0) - 1.0));
+    double m = v - c;
+    double rf = 0.0, gf = 0.0, bf = 0.0;
+    if (h < 60.0)       { rf = c; gf = x; bf = 0; }
+    else if (h < 120.0) { rf = x; gf = c; bf = 0; }
+    else if (h < 180.0) { rf = 0; gf = c; bf = x; }
+    else if (h < 240.0) { rf = 0; gf = x; bf = c; }
+    else if (h < 300.0) { rf = x; gf = 0; bf = c; }
+    else                { rf = c; gf = 0; bf = x; }
+    int ri = (int)floor((rf + m) * 255.0 + 0.5);
+    int gi = (int)floor((gf + m) * 255.0 + 0.5);
+    int bi = (int)floor((bf + m) * 255.0 + 0.5);
+    r = (uint8_t)(ri < 0 ? 0 : (ri > 255 ? 255 : ri));
+    g = (uint8_t)(gi < 0 ? 0 : (gi > 255 ? 255 : gi));
+    b = (uint8_t)(bi < 0 ? 0 : (bi > 255 ? 255 : bi));
+}
+
+static void rgb_to_hsv(uint8_t r, uint8_t g, uint8_t b, double& h, double& s, double& v) {
+    double rf = r / 255.0, gf = g / 255.0, bf = b / 255.0;
+    double mx = rf > gf ? (rf > bf ? rf : bf) : (gf > bf ? gf : bf);
+    double mn = rf < gf ? (rf < bf ? rf : bf) : (gf < bf ? gf : bf);
+    double d = mx - mn;
+    v = mx;
+    s = (mx > 1e-6) ? (d / mx) : 0.0;
+    if (d <= 1e-6) {
+        h = 0.0;
+    } else if (mx == rf) {
+        h = 60.0 * fmod((gf - bf) / d, 6.0);
+        if (h < 0.0) h += 360.0;
+    } else if (mx == gf) {
+        h = 60.0 * ((bf - rf) / d + 2.0);
+    } else {
+        h = 60.0 * ((rf - gf) / d + 4.0);
+    }
+}
+
+static bool parse_hex_rgb(const std::string& raw, uint8_t& r, uint8_t& g, uint8_t& b) {
+    std::string s;
+    for (char c : raw) {
+        if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) s.push_back(c);
+    }
+    if (s.size() == 3) {
+        std::string exp;
+        exp.push_back(s[0]); exp.push_back(s[0]);
+        exp.push_back(s[1]); exp.push_back(s[1]);
+        exp.push_back(s[2]); exp.push_back(s[2]);
+        s = exp;
+    }
+    if (s.size() != 6) return false;
+    unsigned int val = 0;
+    if (sscanf_s(s.c_str(), "%x", &val) != 1) return false;
+    r = (uint8_t)((val >> 16) & 0xFF);
+    g = (uint8_t)((val >> 8) & 0xFF);
+    b = (uint8_t)(val & 0xFF);
+    return true;
+}
+
+static std::string format_hex(uint8_t r, uint8_t g, uint8_t b) {
+    char buf[16];
+    snprintf(buf, sizeof(buf), "#%02x%02x%02x", (unsigned)r, (unsigned)g, (unsigned)b);
+    return buf;
+}
+
+static void add_round_rect(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float rad) {
+    float d = rad * 2.0f;
+    if (d > w) d = w;
+    if (d > h) d = h;
+    path.AddArc(x, y, d, d, 180.0f, 90.0f);
+    path.AddArc(x + w - d, y, d, d, 270.0f, 90.0f);
+    path.AddArc(x + w - d, y + h - d, d, d, 0.0f, 90.0f);
+    path.AddArc(x, y + h - d, d, d, 90.0f, 90.0f);
+    path.CloseFigure();
+}
+
+enum {
+    IDC_COLOR_HEX_EDIT = 4001
+};
+
+struct ColorPickerState {
+    double h = 25.0;
+    double s = 0.90;
+    double v = 0.98;
+    bool is_en = false;
+    bool accepted = false;
+    bool syncing_edit = false;
+    int drag_mode = 0; // 0=none, 1=spectrum, 2=brightness
+    int hover_btn = 0; // 0=none, 1=cancel, 2=apply
+    bool tracking_mouse = false;
+    int dpi = 96;
+    HWND hwnd = nullptr;
+    HWND hex_edit = nullptr;
+    HFONT edit_font = nullptr;
+    HBRUSH edit_bg = nullptr;
+    Gdiplus::Bitmap* spectrum_bmp = nullptr;
+
+    // 依 DPI 縮放座標，高解析度螢幕也能超清晰喔
+    int sc(int px) const { return (px * dpi + 48) / 96; }
+
+    RECT rect_spectrum() const { return { sc(20), sc(52), sc(306), sc(284) }; }
+    RECT rect_preview()  const { return { sc(320), sc(52), sc(368), sc(284) }; }
+    RECT rect_valbar()   const { return { sc(384), sc(52), sc(402), sc(284) }; }
+    RECT rect_valhit()   const { return { sc(372), sc(44), sc(414), sc(292) }; }
+    RECT rect_cancel()   const { return { sc(222), sc(338), sc(308), sc(370) }; }
+    RECT rect_apply()    const { return { sc(318), sc(338), sc(404), sc(370) }; }
+
+    void rebuild_spectrum() {
+        delete spectrum_bmp;
+        spectrum_bmp = nullptr;
+        RECT rc = rect_spectrum();
+        int w = rc.right - rc.left;
+        int h_px = rc.bottom - rc.top;
+        if (w <= 2 || h_px <= 2) return;
+        spectrum_bmp = new Gdiplus::Bitmap(w, h_px, PixelFormat32bppARGB);
+        Gdiplus::Rect lock_rc(0, 0, w, h_px);
+        Gdiplus::BitmapData bd = {};
+        if (spectrum_bmp->LockBits(&lock_rc, Gdiplus::ImageLockModeWrite, PixelFormat32bppARGB, &bd) == Gdiplus::Ok) {
+            for (int y = 0; y < h_px; y++) {
+                double sat = 1.0 - (double)y / (double)(h_px - 1);
+                uint32_t* row = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(bd.Scan0) + y * bd.Stride);
+                for (int x = 0; x < w; x++) {
+                    double hue = (double)x / (double)(w - 1) * 360.0;
+                    uint8_t r, g, b;
+                    hsv_to_rgb(hue, sat, 1.0, r, g, b);
+                    row[x] = 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+                }
+            }
+            spectrum_bmp->UnlockBits(&bd);
+        }
+    }
+
+    void push_live_color() {
+        uint8_t r, g, b;
+        hsv_to_rgb(h, s, v, r, g, b);
+        std::string hex = format_hex(r, g, b);
+        std::lock_guard<std::mutex> lk(g_color_mu);
+        if (g_color_live_hex != hex) {
+            g_color_live_hex = hex;
+            g_color_dirty = true;
+        }
+    }
+
+    void sync_edit_text() {
+        if (!hex_edit) return;
+        uint8_t r, g, b;
+        hsv_to_rgb(h, s, v, r, g, b);
+        WCHAR wbuf[16];
+        swprintf_s(wbuf, L"#%02X%02X%02X", (unsigned)r, (unsigned)g, (unsigned)b);
+        syncing_edit = true;
+        SetWindowTextW(hex_edit, wbuf);
+        syncing_edit = false;
+    }
+
+    void update_from_spectrum(int mx, int my) {
+        RECT rc = rect_spectrum();
+        int rw = rc.right - rc.left - 1; if (rw < 1) rw = 1;
+        int rh = rc.bottom - rc.top - 1; if (rh < 1) rh = 1;
+        double nx = clamp_d((double)(mx - rc.left) / (double)rw, 0.0, 1.0);
+        double ny = clamp_d((double)(my - rc.top) / (double)rh, 0.0, 1.0);
+        h = nx * 359.99;
+        s = 1.0 - ny;
+        // 若原本停在純黑，點選光譜時自動把明度拉亮方便直覺選色喔
+        if (v < 0.02) v = 0.90;
+        sync_edit_text();
+        push_live_color();
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+
+    void update_from_valbar(int my) {
+        RECT rc = rect_valbar();
+        int rh = rc.bottom - rc.top - 1; if (rh < 1) rh = 1;
+        double ny = clamp_d((double)(my - rc.top) / (double)rh, 0.0, 1.0);
+        v = 1.0 - ny;
+        sync_edit_text();
+        push_live_color();
+        InvalidateRect(hwnd, nullptr, FALSE);
+    }
+
+    void paint(HDC hdc) {
+        RECT cli = {};
+        GetClientRect(hwnd, &cli);
+        int cw = cli.right - cli.left;
+        int ch = cli.bottom - cli.top;
+        if (cw <= 0 || ch <= 0) return;
+
+        // 離屏雙緩衝繪製，拖曳彩虹調色盤與亮度條 100% 零閃爍喔！
+        HDC memdc = CreateCompatibleDC(hdc);
+        if (!memdc) return;
+        HBITMAP membmp = CreateCompatibleBitmap(hdc, cw, ch);
+        if (!membmp) { DeleteDC(memdc); return; }
+        HGDIOBJ oldbmp = SelectObject(memdc, membmp);
+
+        {
+            Gdiplus::Graphics g(memdc);
+            g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+            g.SetTextRenderingHint(Gdiplus::TextRenderingHintClearTypeGridFit);
+
+            // 深色卡片底色（貼合 Discord 暗色介面）
+            Gdiplus::SolidBrush bg_br(Gdiplus::Color(255, 30, 31, 34));
+            g.FillRectangle(&bg_br, 0, 0, cw, ch);
+
+            // 標題「編輯色彩」（三重字型兜底，任何精簡版 Windows 都不會缺字閃退喔）
+            Gdiplus::FontFamily ff(L"Microsoft JhengHei UI");
+            Gdiplus::FontFamily ff_fb(L"Segoe UI");
+            const Gdiplus::FontFamily* use_ff =
+                (ff.GetLastStatus() == Gdiplus::Ok) ? &ff :
+                ((ff_fb.GetLastStatus() == Gdiplus::Ok) ? &ff_fb : Gdiplus::FontFamily::GenericSansSerif());
+            Gdiplus::Font title_font(use_ff, (Gdiplus::REAL)sc(17), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+            Gdiplus::Font label_font(use_ff, (Gdiplus::REAL)sc(13), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            Gdiplus::Font btn_font(use_ff, (Gdiplus::REAL)sc(13), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+            Gdiplus::SolidBrush txt_br(Gdiplus::Color(255, 242, 243, 245));
+            Gdiplus::SolidBrush muted_br(Gdiplus::Color(255, 181, 186, 193));
+
+            const WCHAR* title_txt = is_en ? L"Edit Colors" : L"\u7DE8\u8F2F\u8272\u5F69";
+            g.DrawString(title_txt, -1, &title_font, Gdiplus::PointF((float)sc(18), (float)sc(14)), &txt_br);
+
+            uint8_t cr = 0, cg = 0, cb = 0;
+            hsv_to_rgb(h, s, v, cr, cg, cb);
+            uint8_t tr = 0, tg = 0, tb = 0;
+            hsv_to_rgb(h, s, 1.0, tr, tg, tb);
+
+            // 1. 左側：2D 全彩彩虹光譜方框（圓角裁切＋高對比圓環準心）
+            RECT rspec = rect_spectrum();
+            {
+                Gdiplus::GraphicsPath clip_path;
+                add_round_rect(clip_path, (float)rspec.left, (float)rspec.top,
+                               (float)(rspec.right - rspec.left), (float)(rspec.bottom - rspec.top), (float)sc(8));
+                Gdiplus::GraphicsState st = g.Save();
+                g.SetClip(&clip_path);
+                if (spectrum_bmp) {
+                    g.DrawImage(spectrum_bmp, rspec.left, rspec.top,
+                                rspec.right - rspec.left, rspec.bottom - rspec.top);
+                }
+                // 選取準心（外白內黑雙環，任何顏色上都清楚喔）
+                float cx = (float)rspec.left + (float)((h / 360.0) * (rspec.right - rspec.left - 1));
+                float cy = (float)rspec.top + (float)((1.0 - s) * (rspec.bottom - rspec.top - 1));
+                float rad = (float)sc(7);
+                Gdiplus::Pen outer_pen(Gdiplus::Color(255, 255, 255, 255), (float)sc(3));
+                Gdiplus::Pen inner_pen(Gdiplus::Color(255, 18, 19, 22), (float)sc(2));
+                g.DrawEllipse(&outer_pen, cx - rad, cy - rad, rad * 2.0f, rad * 2.0f);
+                g.DrawEllipse(&inner_pen, cx - rad + 1.0f, cy - rad + 1.0f, (rad - 1.0f) * 2.0f, (rad - 1.0f) * 2.0f);
+                g.Restore(st);
+
+                Gdiplus::Pen border_pen(Gdiplus::Color(255, 78, 80, 88), 1.0f);
+                g.DrawPath(&border_pen, &clip_path);
+            }
+
+            // 2. 中間：直立圓角即時預覽色塊
+            RECT rprev = rect_preview();
+            {
+                Gdiplus::GraphicsPath ppath;
+                add_round_rect(ppath, (float)rprev.left, (float)rprev.top,
+                               (float)(rprev.right - rprev.left), (float)(rprev.bottom - rprev.top), (float)sc(8));
+                Gdiplus::SolidBrush prev_br(Gdiplus::Color(255, cr, cg, cb));
+                g.FillPath(&prev_br, &ppath);
+                Gdiplus::Pen border_pen(Gdiplus::Color(255, 92, 95, 104), 1.0f);
+                g.DrawPath(&border_pen, &ppath);
+            }
+
+            // 3. 右側：直立明暗度滑桿（上方為當前最亮色／純白 → 下方為純黑）
+            RECT rval = rect_valbar();
+            {
+                Gdiplus::GraphicsPath vpath;
+                add_round_rect(vpath, (float)rval.left, (float)rval.top,
+                               (float)(rval.right - rval.left), (float)(rval.bottom - rval.top), (float)sc(8));
+                Gdiplus::LinearGradientBrush vgrad(
+                    Gdiplus::Point(rval.left, rval.top),
+                    Gdiplus::Point(rval.left, rval.bottom),
+                    Gdiplus::Color(255, tr, tg, tb),
+                    Gdiplus::Color(255, 0, 0, 0));
+                vgrad.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+                g.FillPath(&vgrad, &vpath);
+                Gdiplus::Pen border_pen(Gdiplus::Color(255, 78, 80, 88), 1.0f);
+                g.DrawPath(&border_pen, &vpath);
+
+                // 圓形拖曳把手
+                float tx = (float)(rval.left + rval.right) * 0.5f;
+                float ty = (float)rval.top + (float)((1.0 - v) * (rval.bottom - rval.top - 1));
+                float trad = (float)sc(10);
+                Gdiplus::SolidBrush sh_br(Gdiplus::Color(110, 0, 0, 0));
+                g.FillEllipse(&sh_br, tx - trad - 1.0f, ty - trad + 1.0f, (trad + 1.0f) * 2.0f, (trad + 1.0f) * 2.0f);
+                Gdiplus::SolidBrush ring_br(Gdiplus::Color(255, 245, 246, 248));
+                g.FillEllipse(&ring_br, tx - trad, ty - trad, trad * 2.0f, trad * 2.0f);
+                float irad = (float)sc(6);
+                Gdiplus::SolidBrush dot_br(Gdiplus::Color(255, cr, cg, cb));
+                g.FillEllipse(&dot_br, tx - irad, ty - irad, irad * 2.0f, irad * 2.0f);
+            }
+
+            // 4. 下方色碼列（HEX 標籤 + 輸入框邊框 + 即時 RGB 數值）
+            g.DrawString(L"HEX", -1, &label_font, Gdiplus::PointF((float)sc(20), (float)sc(303)), &muted_br);
+            {
+                Gdiplus::GraphicsPath epath;
+                add_round_rect(epath, (float)sc(54), (float)sc(297), (float)sc(100), (float)sc(28), (float)sc(6));
+                Gdiplus::SolidBrush ebg(Gdiplus::Color(255, 17, 18, 20));
+                Gdiplus::Pen epen(Gdiplus::Color(255, 78, 80, 88), 1.0f);
+                g.FillPath(&ebg, &epath);
+                g.DrawPath(&epen, &epath);
+            }
+            WCHAR rgb_buf[48];
+            swprintf_s(rgb_buf, L"RGB(%u, %u, %u)", (unsigned)cr, (unsigned)cg, (unsigned)cb);
+            g.DrawString(rgb_buf, -1, &label_font, Gdiplus::PointF((float)sc(168), (float)sc(303)), &muted_br);
+
+            // 5. 底部按鈕：「取消」與「套用」（圓角現代按鈕，無老舊 Win95 灰框）
+            auto draw_btn = [&](const RECT& rc, const WCHAR* text, Gdiplus::Color fill) {
+                Gdiplus::GraphicsPath bp;
+                add_round_rect(bp, (float)rc.left, (float)rc.top,
+                               (float)(rc.right - rc.left), (float)(rc.bottom - rc.top), (float)sc(7));
+                Gdiplus::SolidBrush br(fill);
+                g.FillPath(&br, &bp);
+                Gdiplus::StringFormat sf;
+                sf.SetAlignment(Gdiplus::StringAlignmentCenter);
+                sf.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+                Gdiplus::RectF rf((float)rc.left, (float)rc.top,
+                                  (float)(rc.right - rc.left), (float)(rc.bottom - rc.top));
+                g.DrawString(text, -1, &btn_font, rf, &sf, &txt_br);
+            };
+            draw_btn(rect_cancel(), is_en ? L"Cancel" : L"\u53D6\u6D88",
+                     hover_btn == 1 ? Gdiplus::Color(255, 78, 80, 88) : Gdiplus::Color(255, 56, 58, 64));
+            draw_btn(rect_apply(), is_en ? L"Apply" : L"\u5957\u7528",
+                     hover_btn == 2 ? Gdiplus::Color(255, 71, 82, 196) : Gdiplus::Color(255, 88, 101, 242));
+        }
+
+        BitBlt(hdc, 0, 0, cw, ch, memdc, 0, 0, SRCCOPY);
+        SelectObject(memdc, oldbmp);
+        DeleteObject(membmp);
+        DeleteDC(memdc);
+    }
+};
+
+static bool pt_in_rect(const RECT& r, int x, int y) {
+    return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+}
+
+static LRESULT CALLBACK color_picker_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* st = reinterpret_cast<ColorPickerState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+        case WM_NCCREATE: {
+            auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        case WM_CREATE: {
+            if (!st) return -1;
+            st->hwnd = hwnd;
+            // 啟用 Win10/11 深色標題列與圓角視窗（動態載入 dwmapi，舊版系統也能安全執行）
+            HMODULE dwm = LoadLibraryW(L"dwmapi.dll");
+            if (dwm) {
+                typedef HRESULT(WINAPI* DwmSetAttrFn)(HWND, DWORD, LPCVOID, DWORD);
+                auto fn = reinterpret_cast<DwmSetAttrFn>(GetProcAddress(dwm, "DwmSetWindowAttribute"));
+                if (fn) {
+                    BOOL dark = TRUE;
+                    fn(hwnd, 20, &dark, sizeof(dark)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+                    DWORD corner = 2;                  // DWMWCP_ROUND
+                    fn(hwnd, 33, &corner, sizeof(corner));
+                }
+                FreeLibrary(dwm);
+            }
+            st->rebuild_spectrum();
+            st->edit_bg = CreateSolidBrush(RGB(17, 18, 20));
+            st->edit_font = CreateFontW(
+                -st->sc(14), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+                DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                FIXED_PITCH | FF_MODERN, L"Consolas");
+            st->hex_edit = CreateWindowExW(
+                0, L"EDIT", L"#F97316",
+                WS_CHILD | WS_VISIBLE | ES_LEFT | ES_AUTOHSCROLL,
+                st->sc(62), st->sc(303), st->sc(84), st->sc(18),
+                hwnd, reinterpret_cast<HMENU>((INT_PTR)IDC_COLOR_HEX_EDIT), nullptr, nullptr);
+            if (st->hex_edit) {
+                SendMessageW(st->hex_edit, WM_SETFONT, reinterpret_cast<WPARAM>(st->edit_font), TRUE);
+                SendMessageW(st->hex_edit, EM_SETLIMITTEXT, 9, 0);
+                st->sync_edit_text();
+            }
+            return 0;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_CTLCOLOREDIT: {
+            if (st && st->edit_bg) {
+                HDC hdc = reinterpret_cast<HDC>(wp);
+                SetTextColor(hdc, RGB(242, 243, 245));
+                SetBkColor(hdc, RGB(17, 18, 20));
+                return reinterpret_cast<LRESULT>(st->edit_bg);
+            }
+            break;
+        }
+        case WM_COMMAND: {
+            if (st && LOWORD(wp) == IDC_COLOR_HEX_EDIT && HIWORD(wp) == EN_CHANGE && !st->syncing_edit) {
+                WCHAR wbuf[32] = {};
+                GetWindowTextW(st->hex_edit, wbuf, 31);
+                std::string u8 = wide_to_utf8(wbuf);
+                // 僅在輸入完整 6 碼色碼時同步準心與即時套色，避免打字過程干擾游標喔
+                int hex_digits = 0;
+                for (char c : u8) {
+                    if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) hex_digits++;
+                }
+                uint8_t r, g, b;
+                if (hex_digits == 6 && parse_hex_rgb(u8, r, g, b)) {
+                    rgb_to_hsv(r, g, b, st->h, st->s, st->v);
+                    st->push_live_color();
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+        }
+        case WM_LBUTTONDOWN: {
+            if (!st) break;
+            int x = (int)(short)LOWORD(lp);
+            int y = (int)(short)HIWORD(lp);
+            if (pt_in_rect(st->rect_spectrum(), x, y)) {
+                SetFocus(hwnd);
+                st->drag_mode = 1;
+                SetCapture(hwnd);
+                st->update_from_spectrum(x, y);
+            } else if (pt_in_rect(st->rect_valhit(), x, y)) {
+                SetFocus(hwnd);
+                st->drag_mode = 2;
+                SetCapture(hwnd);
+                st->update_from_valbar(y);
+            } else if (pt_in_rect(st->rect_apply(), x, y)) {
+                st->accepted = true;
+                DestroyWindow(hwnd);
+            } else if (pt_in_rect(st->rect_cancel(), x, y)) {
+                st->accepted = false;
+                DestroyWindow(hwnd);
+            }
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (!st) break;
+            int x = (int)(short)LOWORD(lp);
+            int y = (int)(short)HIWORD(lp);
+            if (!st->tracking_mouse) {
+                TRACKMOUSEEVENT tme = { sizeof(tme), TME_LEAVE, hwnd, 0 };
+                TrackMouseEvent(&tme);
+                st->tracking_mouse = true;
+            }
+            if (st->drag_mode == 1) {
+                st->update_from_spectrum(x, y);
+            } else if (st->drag_mode == 2) {
+                st->update_from_valbar(y);
+            } else {
+                int nh = pt_in_rect(st->rect_cancel(), x, y) ? 1 : (pt_in_rect(st->rect_apply(), x, y) ? 2 : 0);
+                if (nh != st->hover_btn) {
+                    st->hover_btn = nh;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE: {
+            if (st) {
+                st->tracking_mouse = false;
+                if (st->hover_btn != 0) {
+                    st->hover_btn = 0;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            if (st && st->drag_mode != 0) {
+                st->drag_mode = 0;
+                ReleaseCapture();
+            }
+            return 0;
+        }
+        case WM_CAPTURECHANGED: {
+            if (st) st->drag_mode = 0;
+            return 0;
+        }
+        case WM_KEYDOWN: {
+            if (st) {
+                if (wp == VK_ESCAPE) {
+                    st->accepted = false;
+                    DestroyWindow(hwnd);
+                    return 0;
+                }
+                if (wp == VK_RETURN) {
+                    st->accepted = true;
+                    DestroyWindow(hwnd);
+                    return 0;
+                }
+            }
+            break;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT ps = {};
+            HDC hdc = BeginPaint(hwnd, &ps);
+            if (st) st->paint(hdc);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_CLOSE: {
+            if (st) st->accepted = false;
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        case WM_DESTROY: {
+            g_color_hwnd.store(nullptr, std::memory_order_release);
+            if (st) {
+                delete st->spectrum_bmp;
+                st->spectrum_bmp = nullptr;
+                if (st->edit_font) { DeleteObject(st->edit_font); st->edit_font = nullptr; }
+                if (st->edit_bg) { DeleteObject(st->edit_bg); st->edit_bg = nullptr; }
+            }
+            PostQuitMessage(0);
+            return 0;
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static DWORD WINAPI color_picker_worker(LPVOID param) {
+    PickArgs* pa = static_cast<PickArgs*>(param);
+    std::string opts = pa ? pa->json : "";
+    delete pa;
+
+    Gdiplus::GdiplusStartupInput gdipIn;
+    ULONG_PTR gdipToken = 0;
+    bool gdipOk = (Gdiplus::GdiplusStartup(&gdipToken, &gdipIn, nullptr) == Gdiplus::Ok);
+
+    std::string result = "CANCEL";
+    do {
+        if (!gdipOk || g_unloading.load(std::memory_order_acquire)) {
+            result = gdipOk ? "CANCEL" : "ERR:GdiplusStartup failed";
+            break;
+        }
+        ColorPickerState st;
+        st.is_en = (json_get_str(opts, "lang", "zh") == "en");
+        std::string init_hex = sanitize_hex(json_get_str(opts, "hex", "#f97316"));
+        uint8_t ir = 249, ig = 115, ib = 22;
+        if (parse_hex_rgb(init_hex, ir, ig, ib)) {
+            rgb_to_hsv(ir, ig, ib, st.h, st.s, st.v);
+        }
+
+        // 取得本 DLL 模組代號並註冊視窗類別
+        HMODULE hmod = nullptr;
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&color_picker_wndproc), &hmod);
+        const WCHAR* cls_name = L"EmberColorPicker2DWnd";
+        WNDCLASSEXW wc = {};
+        wc.cbSize = sizeof(wc);
+        wc.style = CS_HREDRAW | CS_VREDRAW;
+        wc.lpfnWndProc = color_picker_wndproc;
+        wc.hInstance = hmod;
+        wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wc.lpszClassName = cls_name;
+        RegisterClassExW(&wc);
+
+        // 偵測目前螢幕 DPI（支援 100%~200% 縮放）
+        POINT cur_pt = {};
+        GetCursorPos(&cur_pt);
+        HMONITOR hmon = MonitorFromPoint(cur_pt, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi = { sizeof(mi) };
+        GetMonitorInfoW(hmon, &mi);
+        HDC screen_dc = GetDC(nullptr);
+        if (screen_dc) {
+            int log_dpi = GetDeviceCaps(screen_dc, LOGPIXELSX);
+            if (log_dpi >= 96 && log_dpi <= 384) st.dpi = log_dpi;
+            ReleaseDC(nullptr, screen_dc);
+        }
+
+        DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+        DWORD ex_style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+        RECT wr = { 0, 0, st.sc(424), st.sc(386) };
+        AdjustWindowRectEx(&wr, style, FALSE, ex_style);
+        int ww = wr.right - wr.left;
+        int wh = wr.bottom - wr.top;
+        int wx = (mi.rcWork.left + mi.rcWork.right - ww) / 2;
+        int wy = (mi.rcWork.top + mi.rcWork.bottom - wh) / 2;
+
+        const WCHAR* wnd_title = st.is_en ? L"Ember - Edit Colors" : L"Ember - \u7DE8\u8F2F\u8272\u5F69";
+        HWND hwnd = CreateWindowExW(
+            ex_style, cls_name, wnd_title, style,
+            wx, wy, ww, wh, nullptr, nullptr, hmod, &st);
+        if (!hwnd) {
+            result = "ERR:CreateWindowExW failed";
+            break;
+        }
+        if (g_unloading.load(std::memory_order_acquire)) {
+            DestroyWindow(hwnd);
+            result = "CANCEL";
+            break;
+        }
+        g_color_hwnd.store(hwnd, std::memory_order_release);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+        UpdateWindow(hwnd);
+
+        MSG msg = {};
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            if (g_unloading.load(std::memory_order_acquire)) {
+                DestroyWindow(hwnd);
+                break;
+            }
+            // 在色碼輸入框按 Enter / Esc 也能直接套用或取消喔！
+            if (msg.message == WM_KEYDOWN && (msg.wParam == VK_RETURN || msg.wParam == VK_ESCAPE)) {
+                SendMessageW(hwnd, WM_KEYDOWN, msg.wParam, msg.lParam);
+                continue;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+
+        // Unregister on exit? Leave registered for DLL lifetime so rapid re-open never races.
+        if (st.accepted) {
+            uint8_t fr, fg, fb;
+            hsv_to_rgb(st.h, st.s, st.v, fr, fg, fb);
+            result = "DONE:" + format_hex(fr, fg, fb);
+        } else {
+            result = "CANCEL";
+        }
+    } while (false);
+
+    g_color_hwnd.store(nullptr, std::memory_order_release);
+    if (gdipToken) Gdiplus::GdiplusShutdown(gdipToken);
+
+    {
+        std::lock_guard<std::mutex> lk(g_color_mu);
+        g_color_status = result;
+        g_color_dirty = false;
+    }
+    g_color_picking.store(false, std::memory_order_release);
+    return 0;
+}
+
 extern "C" {
 
 __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
@@ -547,6 +1203,7 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
     if (api->query(api->context, reinterpret_cast<const uint8_t*>("home"), 4, home_reply_cb, &home) != 0 || home.empty()) {
         return -2;
     }
+    g_unloading.store(false, std::memory_order_release);
     std::lock_guard<std::mutex> lk(g_mu);
     g_home_utf8 = home;
     g_status = "IDLE";
@@ -554,8 +1211,27 @@ __declspec(dllexport) int32_t sunbird_native_init(const SunbirdApi* api) {
 }
 
 __declspec(dllexport) void sunbird_native_unload() {
-    std::lock_guard<std::mutex> lk(g_mu);
-    g_status = "IDLE";
+    g_unloading.store(true, std::memory_order_release);
+    HWND cw = g_color_hwnd.load(std::memory_order_acquire);
+    if (cw && IsWindow(cw)) {
+        PostMessageW(cw, WM_CLOSE, 0, 0);
+    }
+    HANDLE join_th = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_color_mu);
+        join_th = g_color_thread;
+        g_color_thread = nullptr;
+        g_color_status = "IDLE";
+        g_color_dirty = false;
+    }
+    if (join_th) {
+        WaitForSingleObject(join_th, 1500);
+        CloseHandle(join_th);
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_mu);
+        g_status = "IDLE";
+    }
 }
 
 __declspec(dllexport) void start_pick_wallpaper(const uint8_t* arg, size_t len, SunbirdReply reply, void* slot) {
@@ -594,6 +1270,68 @@ __declspec(dllexport) void poll_pick_wallpaper(const uint8_t*, size_t, SunbirdRe
         }
     }
     if (reply) reply(slot, reinterpret_cast<const uint8_t*>(st.data()), st.size());
+}
+
+__declspec(dllexport) void start_pick_color(const uint8_t* arg, size_t len, SunbirdReply reply, void* slot) {
+    bool expected = false;
+    if (!g_color_picking.compare_exchange_strong(expected, true)) {
+        HWND cw = g_color_hwnd.load(std::memory_order_acquire);
+        if (cw && IsWindow(cw)) {
+            ShowWindow(cw, SW_RESTORE);
+            SetForegroundWindow(cw);
+        }
+        const char* busy = "BUSY";
+        if (reply) reply(slot, reinterpret_cast<const uint8_t*>(busy), 4);
+        return;
+    }
+    HANDLE prev_th = nullptr;
+    {
+        std::lock_guard<std::mutex> lk(g_color_mu);
+        prev_th = g_color_thread;
+        g_color_thread = nullptr;
+        g_color_status = "PENDING";
+        g_color_live_hex.clear();
+        g_color_dirty = false;
+    }
+    if (prev_th) CloseHandle(prev_th);
+    auto* pa = new PickArgs();
+    if (arg && len > 0) pa->json.assign(reinterpret_cast<const char*>(arg), len);
+    HANDLE th = CreateThread(nullptr, 0, color_picker_worker, pa, 0, nullptr);
+    if (!th) {
+        delete pa;
+        g_color_picking.store(false, std::memory_order_release);
+        const char* err = "ERR:CreateThread failed";
+        if (reply) reply(slot, reinterpret_cast<const uint8_t*>(err), strlen(err));
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_color_mu);
+        g_color_thread = th;
+    }
+    const char* ok = "STARTED";
+    if (reply) reply(slot, reinterpret_cast<const uint8_t*>(ok), 7);
+}
+
+__declspec(dllexport) void poll_pick_color(const uint8_t*, size_t, SunbirdReply reply, void* slot) {
+    std::string out;
+    {
+        std::lock_guard<std::mutex> lk(g_color_mu);
+        if (g_color_status == "PENDING") {
+            if (g_color_dirty && !g_color_live_hex.empty()) {
+                g_color_dirty = false;
+                out = "LIVE:" + g_color_live_hex;
+            } else {
+                out = "PENDING";
+            }
+        } else {
+            out = g_color_status;
+            if (g_color_status != "IDLE") {
+                g_color_status = "IDLE";
+                g_color_dirty = false;
+            }
+        }
+    }
+    if (reply) reply(slot, reinterpret_cast<const uint8_t*>(out.data()), out.size());
 }
 
 } // extern "C"
