@@ -113,9 +113,24 @@ namespace EmberInstaller
                 try { AttachConsole(-1); } catch { }
                 try
                 {
+                    UiLang cliLang = UiLang.ZhTW;
+                    for (int i = 1; i < args.Length; i++)
+                    {
+                        if (string.Equals(args[i], "--en", StringComparison.OrdinalIgnoreCase)) cliLang = UiLang.En;
+                        else if (string.Equals(args[i], "--zh", StringComparison.OrdinalIgnoreCase)) cliLang = UiLang.ZhTW;
+                    }
                     var installs = CoreEngine.DetectInstalls();
                     if (installs.Count == 0)
                     {
+                        if (CoreEngine.HasAnyRemnant(null))
+                        {
+                            CoreEngine.Uninstall(null, cliLang, delegate(int pct, string msg)
+                            {
+                                Console.WriteLine("[{0}%] {1}", pct, msg);
+                            });
+                            Console.WriteLine("UNINSTALL_CLI_OK PATCHED=False REMNANTS_CLEANED=True");
+                            return 0;
+                        }
                         Console.Error.WriteLine("No Discord Phoenix installation found.");
                         return 2;
                     }
@@ -124,11 +139,11 @@ namespace EmberInstaller
                     {
                         CoreEngine.CloseDiscordProcesses(target);
                     }
-                    CoreEngine.Uninstall(target, UiLang.En, delegate(int pct, string msg)
+                    CoreEngine.Uninstall(target, cliLang, delegate(int pct, string msg)
                     {
                         Console.WriteLine("[{0}%] {1}", pct, msg);
                     });
-                    Console.WriteLine("UNINSTALL_CLI_OK PATCHED=" + PePatcher.IsPatched(target.ExePath));
+                    Console.WriteLine("UNINSTALL_CLI_OK PATCHED=" + PePatcher.IsPatched(target.ExePath) + " REMNANT=" + CoreEngine.HasAnyRemnant(target));
                     return 0;
                 }
                 catch (Exception ex)
@@ -389,9 +404,24 @@ namespace EmberInstaller
             {
                 try
                 {
+                    // 若目標檔案被標成唯讀，先溫柔解除唯讀屬性再寫入喔
+                    try
+                    {
+                        FileAttributes attrs = File.GetAttributes(path);
+                        if ((attrs & FileAttributes.ReadOnly) != 0)
+                        {
+                            File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
+                        }
+                    }
+                    catch { }
                     return new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
                 }
                 catch (IOException ex)
+                {
+                    last = ex;
+                    Thread.Sleep(200);
+                }
+                catch (UnauthorizedAccessException ex)
                 {
                     last = ex;
                     Thread.Sleep(200);
@@ -732,6 +762,13 @@ namespace EmberInstaller
             string bakPath = GetBackupPath(exePath);
             if (!File.Exists(bakPath)) return false;
 
+            // 先確認主程式目前確實有套用 .sbimp 補丁，絕對不能把舊備份寫到已經更新過的原版 Discord.exe 上喔！
+            if (!IsPatched(exePath))
+            {
+                try { File.Delete(bakPath); } catch { }
+                return false;
+            }
+
             byte[] raw = File.ReadAllBytes(bakPath);
             if (raw.Length < 32) throw new InvalidDataException("Backup file is corrupted.");
             uint expectedCrc = BitConverter.ToUInt32(raw, raw.Length - 4);
@@ -755,16 +792,60 @@ namespace EmberInstaller
                 }
                 origFileLen = br.ReadInt64();
                 int hdrLen = br.ReadInt32();
+                if (hdrLen < 0x200 || hdrLen > 0x20000 || origFileLen < hdrLen)
+                {
+                    throw new InvalidDataException("Backup PE header metadata is invalid.");
+                }
                 origHdr = br.ReadBytes(hdrLen);
+                if (origHdr.Length != hdrLen || origHdr[0] != (byte)'M' || origHdr[1] != (byte)'Z')
+                {
+                    throw new InvalidDataException("Backup PE header signature is invalid.");
+                }
                 lcDepFileOff = br.ReadInt64();
                 origDepFlags = br.ReadUInt16();
                 newRawPtr = br.ReadInt64();
                 int tailLen = br.ReadInt32();
+                if (tailLen < 0 || newRawPtr < hdrLen)
+                {
+                    throw new InvalidDataException("Backup tail metadata is invalid.");
+                }
                 tailBytes = br.ReadBytes(tailLen);
+                if (tailBytes.Length != tailLen)
+                {
+                    throw new InvalidDataException("Backup tail data is truncated.");
+                }
             }
 
             using (var fs = OpenForPatch(exePath))
             {
+                // 比對目標 Discord.exe 的 .sbimp 區段位址是否與備份完全吻合，防呆避免跨版本誤覆寫呢
+                fs.Seek(0, SeekOrigin.Begin);
+                byte[] curProbe = ReadExact(fs, (int)Math.Min(fs.Length, 0x2000L));
+                int peOff = BitConverter.ToInt32(curProbe, 0x3C);
+                ushort numSec = BitConverter.ToUInt16(curProbe, peOff + 6);
+                ushort optSz = BitConverter.ToUInt16(curProbe, peOff + 20);
+                int secOff = peOff + 24 + optSz;
+                bool matchedSection = false;
+                for (int i = 0; i < numSec; i++)
+                {
+                    int o = secOff + i * 40;
+                    if (o + 40 > curProbe.Length) break;
+                    if (string.Equals(ReadSectionName(curProbe, o), SectionName, StringComparison.Ordinal))
+                    {
+                        uint sbRawPtr = BitConverter.ToUInt32(curProbe, o + 20);
+                        uint sbRawSize = BitConverter.ToUInt32(curProbe, o + 16);
+                        if ((long)sbRawPtr == newRawPtr && fs.Length == newRawPtr + sbRawSize)
+                        {
+                            matchedSection = true;
+                        }
+                        break;
+                    }
+                }
+                if (!matchedSection)
+                {
+                    throw new InvalidDataException("Backup file does not match the current Discord.exe build.");
+                }
+
                 fs.Seek(0, SeekOrigin.Begin);
                 fs.Write(origHdr, 0, origHdr.Length);
                 if (lcDepFileOff != 0)
@@ -781,7 +862,15 @@ namespace EmberInstaller
                 fs.Flush(true);
             }
 
-            try { File.Delete(bakPath); } catch { }
+            for (int attempt = 0; attempt < 5; attempt++)
+            {
+                try
+                {
+                    if (File.Exists(bakPath)) File.Delete(bakPath);
+                    break;
+                }
+                catch { Thread.Sleep(150); }
+            }
             return true;
         }
     }
@@ -1508,15 +1597,236 @@ namespace EmberInstaller
                    File.Exists(Path.Combine(install.AppDir, "phoenix.dll"));
         }
 
+        private static bool HasEmberAutoRunEntry()
+        {
+            try
+            {
+                using (var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false))
+                {
+                    if (runKey == null) return false;
+                    foreach (string name in runKey.GetValueNames())
+                    {
+                        if (string.Equals(name, EmberRunValueName, StringComparison.OrdinalIgnoreCase)) return true;
+                        string val = runKey.GetValue(name) as string;
+                        if (!string.IsNullOrEmpty(val) &&
+                            val.IndexOf("EmberAuto.exe", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static List<string> EnumerateBuildDirs(DiscordInstall install)
+        {
+            var dirs = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (install == null) return dirs;
+
+            Action<string> addDir = delegate(string d)
+            {
+                string norm = NormalizeDirPath(d);
+                if (!string.IsNullOrEmpty(norm) && Directory.Exists(norm) && seen.Add(norm))
+                {
+                    dirs.Add(norm);
+                }
+            };
+
+            addDir(install.AppDir);
+            if (!string.IsNullOrEmpty(install.SavedPath) && Directory.Exists(install.SavedPath))
+            {
+                try
+                {
+                    foreach (string sub in Directory.GetDirectories(install.SavedPath, "phoenix-*"))
+                    {
+                        if (FindPhoenixExe(sub) != null ||
+                            File.Exists(Path.Combine(sub, "phoenix.dll")) ||
+                            File.Exists(Path.Combine(sub, "Discord.exe.phxcord.bak")))
+                        {
+                            addDir(sub);
+                        }
+                    }
+                }
+                catch { }
+            }
+            return dirs;
+        }
+
+        private static void DeleteFileRetry(string path, int retries = 15, int delayMs = 200)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return;
+            Exception last = null;
+            for (int i = 0; i < retries; i++)
+            {
+                try
+                {
+                    try
+                    {
+                        FileAttributes attrs = File.GetAttributes(path);
+                        if ((attrs & FileAttributes.ReadOnly) != 0)
+                        {
+                            File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
+                        }
+                    }
+                    catch { }
+                    File.Delete(path);
+                    if (!File.Exists(path)) return;
+                }
+                catch (IOException ex) { last = ex; }
+                catch (UnauthorizedAccessException ex) { last = ex; }
+                Thread.Sleep(delayMs);
+            }
+            if (File.Exists(path))
+            {
+                throw last ?? new IOException("File is still locked: " + path);
+            }
+        }
+
+        private static void ClearReadOnlyRecursive(string dir)
+        {
+            try
+            {
+                foreach (string f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+                {
+                    try
+                    {
+                        FileAttributes a = File.GetAttributes(f);
+                        if ((a & FileAttributes.ReadOnly) != 0)
+                        {
+                            File.SetAttributes(f, a & ~FileAttributes.ReadOnly);
+                        }
+                    }
+                    catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static void DeleteDirectoryRetry(string dir, int retries = 15, int delayMs = 200)
+        {
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+            // 若開拓者剛好是從該資料夾內執行本程式，就不要刪除自己所在的目錄避免鎖死喔
+            string selfExe = null;
+            try { selfExe = Assembly.GetExecutingAssembly().Location; } catch { }
+            bool runningInside = !string.IsNullOrEmpty(selfExe) && IsPathUnderDirectory(selfExe, dir);
+            if (runningInside) return;
+
+            Exception last = null;
+            for (int i = 0; i < retries; i++)
+            {
+                try
+                {
+                    ClearReadOnlyRecursive(dir);
+                    Directory.Delete(dir, true);
+                    if (!Directory.Exists(dir)) return;
+                }
+                catch (IOException ex) { last = ex; }
+                catch (UnauthorizedAccessException ex) { last = ex; }
+                Thread.Sleep(delayMs);
+            }
+            if (Directory.Exists(dir))
+            {
+                throw last ?? new IOException("Folder is still locked: " + dir);
+            }
+        }
+
+        private static void CloseEmberAutoProcesses(DiscordInstall install)
+        {
+            if (install == null || string.IsNullOrEmpty(install.SunbirdHome)) return;
+            int selfPid = Process.GetCurrentProcess().Id;
+            var targets = new List<Process>();
+            try
+            {
+                foreach (var p in Process.GetProcessesByName("EmberAuto"))
+                {
+                    if (p.Id == selfPid) { p.Dispose(); continue; }
+                    bool match = false;
+                    try
+                    {
+                        string path = TryGetProcessExecutablePath(p);
+                        if (!string.IsNullOrEmpty(path) && IsPathUnderDirectory(path, install.SunbirdHome))
+                        {
+                            match = true;
+                        }
+                    }
+                    catch { }
+                    if (match) targets.Add(p);
+                    else p.Dispose();
+                }
+            }
+            catch { }
+            foreach (var p in targets)
+            {
+                try { p.Kill(); } catch { }
+            }
+            foreach (var p in targets)
+            {
+                try { p.WaitForExit(3000); } catch { }
+                p.Dispose();
+            }
+        }
+
+        private static string GetCachedBackupPath(DiscordInstall install, string exePath)
+        {
+            if (install == null || string.IsNullOrEmpty(install.SunbirdHome) || string.IsNullOrEmpty(exePath)) return null;
+            string dirName = Path.GetFileName(Path.GetDirectoryName(exePath) ?? "app");
+            string exeName = Path.GetFileName(exePath);
+            string safeTag = Regex.Replace(dirName + "-" + exeName, @"[^A-Za-z0-9._-]", "_");
+            return Path.Combine(install.SunbirdHome, "cache", "bak-" + safeTag + PePatcher.BackupSuffix);
+        }
+
+        // 在 SunbirdHome\cache 多留一份 11 KB 的主程式還原備份，就算原本的 .phxcord.bak 不小心被清掉也能安心還原喔
+        private static void SaveBackupCopyToCache(DiscordInstall install, string exePath)
+        {
+            try
+            {
+                string src = PePatcher.GetBackupPath(exePath);
+                string dst = GetCachedBackupPath(install, exePath);
+                if (!string.IsNullOrEmpty(dst) && File.Exists(src))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                    File.Copy(src, dst, true);
+                }
+            }
+            catch { }
+        }
+
+        private static bool TryRecoverBackupFromCache(DiscordInstall install, string exePath)
+        {
+            try
+            {
+                string bakPath = PePatcher.GetBackupPath(exePath);
+                if (File.Exists(bakPath)) return true;
+                string cached = GetCachedBackupPath(install, exePath);
+                if (!string.IsNullOrEmpty(cached) && File.Exists(cached))
+                {
+                    File.Copy(cached, bakPath, true);
+                    return File.Exists(bakPath);
+                }
+            }
+            catch { }
+            return false;
+        }
+
         public static bool HasAnyRemnant(DiscordInstall install)
         {
             if (install != null)
             {
-                if (PePatcher.IsPatched(install.ExePath)) return true;
-                if (File.Exists(PePatcher.GetBackupPath(install.ExePath))) return true;
-                if (File.Exists(Path.Combine(install.AppDir, "phoenix.dll"))) return true;
+                foreach (string buildDir in EnumerateBuildDirs(install))
+                {
+                    string exe = FindPhoenixExe(buildDir) ?? Path.Combine(buildDir, Path.GetFileName(install.ExePath));
+                    if (PePatcher.IsPatched(exe)) return true;
+                    if (File.Exists(PePatcher.GetBackupPath(exe))) return true;
+                    if (File.Exists(Path.Combine(buildDir, "phoenix.dll"))) return true;
+                    if (File.Exists(Path.Combine(buildDir, "phoenix.dll.orig"))) return true;
+                    if (File.Exists(Path.Combine(buildDir, "phxcord-version.txt"))) return true;
+                }
                 if (Directory.Exists(install.SunbirdHome)) return true;
             }
+            if (HasEmberAutoRunEntry()) return true;
             if (Directory.Exists(SunbirdBinDir)) return true;
             if (HasLegacyPhxCordCert()) return true;
             return false;
@@ -1615,14 +1925,27 @@ namespace EmberInstaller
                 catch { }
             }
 
+            int killed = 0;
             foreach (var p in targets)
             {
-                try { p.Kill(); } catch { }
+                try { p.Kill(); killed++; } catch { }
             }
             foreach (var p in targets)
             {
                 try { p.WaitForExit(5000); } catch { }
                 p.Dispose();
+            }
+            if (killed > 0)
+            {
+                // 安裝器主動關閉或重啟 Discord 不算異常閃退，清除異常啟動計數避免誤觸安全模式喔
+                try
+                {
+                    if (!string.IsNullOrEmpty(install.SunbirdHome))
+                    {
+                        File.Delete(Path.Combine(install.SunbirdHome, "unclean-starts"));
+                    }
+                }
+                catch { }
             }
             Thread.Sleep(400);
         }
@@ -4274,6 +4597,7 @@ namespace EmberInstaller
                 PePatcher.Unpatch(install.ExePath);
             }
             PePatcher.Patch(install.ExePath);
+            SaveBackupCopyToCache(install, install.ExePath);
 
             // 4. Prepare Sunbird home directory
             string home = install.SunbirdHome;
@@ -4463,7 +4787,8 @@ namespace EmberInstaller
                     try { File.Copy(appStamp, cachedStamp, true); } catch { }
                 }
 
-                // Deploy lightweight EmberAuto.exe (~190 KB) inside SunbirdHome
+                // Deploy lightweight EmberAuto.exe (~200 KB) inside SunbirdHome
+                CloseEmberAutoProcesses(install);
                 string autoExe = Path.Combine(install.SunbirdHome, "EmberAuto.exe");
                 string selfExe = Assembly.GetExecutingAssembly().Location;
                 if (!string.IsNullOrEmpty(selfExe) && File.Exists(selfExe) &&
@@ -4637,29 +4962,106 @@ namespace EmberInstaller
             }
         }
 
+        private static List<string> FindDiscordShortcutsForRestore(string savedPath)
+        {
+            var lnks = new List<string>(FindDiscordShortcuts(savedPath));
+            var seen = new HashSet<string>(lnks, StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                string taskbar = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+                if (Directory.Exists(taskbar))
+                {
+                    foreach (string f in Directory.GetFiles(taskbar, "*Discord*.lnk"))
+                    {
+                        if (seen.Add(f)) lnks.Add(f);
+                    }
+                }
+            }
+            catch { }
+            return lnks;
+        }
+
         private static void RestoreDiscordShortcuts(DiscordInstall install)
         {
             if (install == null) return;
-            string bakPath = Path.Combine(install.SunbirdHome, "shortcut-backup.txt");
-            if (!File.Exists(bakPath)) return;
             Type shellType = Type.GetTypeFromProgID("WScript.Shell");
             if (shellType == null) return;
+
+            string channelLauncher = GetChannelLauncherPath(install) ?? install.ExePath;
+            string defaultIcon = (!string.IsNullOrEmpty(install.SavedPath) && File.Exists(Path.Combine(install.SavedPath, "app.ico")))
+                ? Path.Combine(install.SavedPath, "app.ico") + ",0"
+                : channelLauncher + ",0";
+            string defaultWorkDir = (!string.IsNullOrEmpty(install.SavedPath) && Directory.Exists(install.SavedPath))
+                ? install.SavedPath
+                : Path.GetDirectoryName(channelLauncher);
+
             object shell = null;
             try
             {
                 shell = Activator.CreateInstance(shellType);
-                foreach (string line in File.ReadAllLines(bakPath, Encoding.UTF8))
+                string bakPath = Path.Combine(install.SunbirdHome, "shortcut-backup.txt");
+                if (File.Exists(bakPath))
                 {
-                    string[] parts = line.Split('\t');
-                    if (parts.Length < 5 || !File.Exists(parts[0])) continue;
+                    foreach (string line in File.ReadAllLines(bakPath, Encoding.UTF8))
+                    {
+                        string[] parts = line.Split('\t');
+                        if (parts.Length < 5 || !File.Exists(parts[0])) continue;
+                        object sc = null;
+                        try
+                        {
+                            string origTarget = parts[1];
+                            if (string.IsNullOrWhiteSpace(origTarget) ||
+                                origTarget.IndexOf("EmberAuto.exe", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                !File.Exists(origTarget))
+                            {
+                                origTarget = channelLauncher;
+                            }
+                            string origArgs = parts[2] ?? "";
+                            if (origArgs.IndexOf("--launch-discord", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                origArgs = "";
+                            }
+                            string origWorkDir = (!string.IsNullOrWhiteSpace(parts[3]) && Directory.Exists(parts[3]))
+                                ? parts[3]
+                                : defaultWorkDir;
+                            // 避開空路徑的 ",0" 圖示設定，確保還原後桌面與開始功能表圖示完整清晰喔
+                            string origIcon = parts[4] ?? "";
+                            if (string.IsNullOrWhiteSpace(origIcon) || origIcon.TrimStart().StartsWith(",", StringComparison.Ordinal))
+                            {
+                                origIcon = defaultIcon;
+                            }
+
+                            sc = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { parts[0] });
+                            sc.GetType().InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { origTarget });
+                            sc.GetType().InvokeMember("Arguments", BindingFlags.SetProperty, null, sc, new object[] { origArgs });
+                            sc.GetType().InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { origWorkDir });
+                            sc.GetType().InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { origIcon });
+                            sc.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
+                        }
+                        catch { }
+                        finally
+                        {
+                            if (sc != null) try { Marshal.FinalReleaseComObject(sc); } catch { }
+                        }
+                    }
+                }
+
+                // 安全兜底掃描：就算備份檔遺失，也要確認所有捷徑都不會指向即將被刪除的 EmberAuto.exe 喔！
+                foreach (string lnkPath in FindDiscordShortcutsForRestore(install.SavedPath))
+                {
                     object sc = null;
                     try
                     {
-                        sc = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { parts[0] });
-                        sc.GetType().InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { parts[1] });
-                        sc.GetType().InvokeMember("Arguments", BindingFlags.SetProperty, null, sc, new object[] { parts[2] });
-                        sc.GetType().InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { parts[3] });
-                        sc.GetType().InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { parts[4] });
+                        sc = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { lnkPath });
+                        string target = Convert.ToString(sc.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, sc, null)) ?? "";
+                        if (target.IndexOf("EmberAuto.exe", StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+                        sc.GetType().InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { channelLauncher });
+                        sc.GetType().InvokeMember("Arguments", BindingFlags.SetProperty, null, sc, new object[] { "" });
+                        sc.GetType().InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { defaultWorkDir });
+                        sc.GetType().InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { defaultIcon });
                         sc.GetType().InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
                     }
                     catch { }
@@ -4738,6 +5140,7 @@ namespace EmberInstaller
                     try { File.Delete(Path.Combine(target.SunbirdHome, "native-locators.json")); } catch { }
                     try { File.Delete(Path.Combine(target.SunbirdHome, "unclean-starts")); } catch { }
                     PePatcher.Patch(target.ExePath);
+                    SaveBackupCopyToCache(target, target.ExePath);
                     return true;
                 }
             }
@@ -4868,30 +5271,27 @@ namespace EmberInstaller
 
         private static void RestoreLegacyElectronAutoStart(DiscordInstall install)
         {
-            try
+            if (install != null && !string.IsNullOrEmpty(install.SunbirdHome))
             {
-                using (var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
-                {
-                    if (runKey != null)
-                    {
-                        try { runKey.DeleteValue(EmberRunValueName, false); } catch { }
-                    }
-                }
+                RestoreDiscordShortcuts(install);
             }
-            catch { }
 
-            if (install == null || string.IsNullOrEmpty(install.SunbirdHome)) return;
-            RestoreDiscordShortcuts(install);
+            string channelLauncher = (install != null)
+                ? (GetChannelLauncherPath(install) ?? Path.Combine(install.SavedPath, "Discord.exe"))
+                : null;
+            string bakPath = (install != null && !string.IsNullOrEmpty(install.SunbirdHome))
+                ? Path.Combine(install.SunbirdHome, "run-backup.txt")
+                : null;
 
-            string channelLauncher = GetChannelLauncherPath(install) ?? Path.Combine(install.SavedPath, "Discord.exe");
-            string bakPath = Path.Combine(install.SunbirdHome, "run-backup.txt");
             try
             {
                 using (var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
                 {
                     if (runKey == null) return;
+                    try { runKey.DeleteValue(EmberRunValueName, false); } catch { }
+
                     bool restoredFromBak = false;
-                    if (File.Exists(bakPath))
+                    if (!string.IsNullOrEmpty(bakPath) && File.Exists(bakPath))
                     {
                         string line = File.ReadAllText(bakPath, Encoding.UTF8).Trim();
                         int tab = line.IndexOf('\t');
@@ -4906,14 +5306,15 @@ namespace EmberInstaller
                             }
                         }
                     }
-                    // Safety net: ensure no Run entry still references EmberAuto.exe
+
+                    // 安全兜底：無論是否有備份檔，都不能留下指向已刪除 EmberAuto.exe 的開機項目喔
                     foreach (string name in runKey.GetValueNames())
                     {
                         string val = runKey.GetValue(name) as string;
                         if (string.IsNullOrEmpty(val)) continue;
                         if (val.IndexOf("EmberAuto.exe", StringComparison.OrdinalIgnoreCase) >= 0)
                         {
-                            if (!restoredFromBak && File.Exists(channelLauncher))
+                            if (!restoredFromBak && !string.IsNullOrEmpty(channelLauncher) && File.Exists(channelLauncher))
                             {
                                 bool min = val.IndexOf("--start-minimized", StringComparison.OrdinalIgnoreCase) >= 0;
                                 runKey.SetValue(name,
@@ -4934,38 +5335,86 @@ namespace EmberInstaller
         public static void Uninstall(DiscordInstall install, UiLang lang, Action<int, string> report)
         {
             bool zh = (lang == UiLang.ZhTW);
-            report(20, zh ? "正在還原原始 Discord 主程式…" : "Restoring original Discord executable...");
+            report(15, zh ? "正在還原捷徑與開機啟動項目…" : "Restoring shortcuts and startup entries...");
 
             if (install != null)
             {
-                RestoreLegacyElectronAutoStart(install);
-                if (File.Exists(PePatcher.GetBackupPath(install.ExePath)))
+                CloseEmberAutoProcesses(install);
+            }
+            RestoreLegacyElectronAutoStart(install);
+
+            report(32, zh ? "正在還原原始 Discord 主程式…" : "Restoring original Discord executable...");
+            if (install != null)
+            {
+                // 一併檢查目前與舊版殘留的 phoenix-* 資料夾，徹底清除乾淨喔
+                foreach (string buildDir in EnumerateBuildDirs(install))
                 {
-                    PePatcher.Unpatch(install.ExePath);
-                }
-                foreach (string f in new[] { "phoenix.dll", "phoenix.dll.orig", "phoenix.dll.old", "phoenix.dll.new", "phxcord-version.txt" })
-                {
-                    string p = Path.Combine(install.AppDir, f);
-                    if (File.Exists(p))
+                    string exePath = FindPhoenixExe(buildDir) ?? Path.Combine(buildDir, Path.GetFileName(install.ExePath));
+                    string bakPath = PePatcher.GetBackupPath(exePath);
+
+                    if (PePatcher.IsPatched(exePath))
                     {
-                        try { File.Delete(p); }
-                        catch
+                        if (!File.Exists(bakPath))
+                        {
+                            TryRecoverBackupFromCache(install, exePath);
+                        }
+                        if (!File.Exists(bakPath))
+                        {
+                            // 絕對不能把還沒還原的主程式對應的 phoenix.dll 刪掉，否則 Discord 會開不起來呢！
+                            throw new IOException(zh
+                                ? "偵測到 Discord 主程式已套用補丁，但遺失了原始還原備份（.phxcord.bak）。為避免刪除 phoenix.dll 後導致 Discord 無法開啟，已暫停移除；請先執行一次官方 Discord 安裝檔覆蓋修復，再重新點擊移除。"
+                                : "Discord.exe is still patched, but its original backup (.phxcord.bak) is missing. To avoid breaking Discord startup, removal was paused. Run the official Discord installer once to restore Discord.exe, then click Uninstall again.");
+                        }
+                        PePatcher.Unpatch(exePath);
+                        if (PePatcher.IsPatched(exePath))
                         {
                             throw new IOException(zh
-                                ? "部分檔案仍被開啟中的 Discord 使用，請先完全關閉 Discord 再點一次移除。"
-                                : "Some files are locked by Discord. Please close Discord completely and try again.");
+                                ? "Discord 主程式尚未成功還原，請確認 Discord 已完全結束後再重試。"
+                                : "Could not restore Discord.exe. Please make sure Discord is completely closed and try again.");
+                        }
+                    }
+                    else
+                    {
+                        // 主程式原本就是未修補狀態，只要把殘留的舊備份刪掉就好，絕不動到 Discord.exe 喔
+                        DeleteFileRetry(bakPath);
+                    }
+
+                    foreach (string f in new[] { "phoenix.dll", "phoenix.dll.orig", "phoenix.dll.old", "phoenix.dll.new", "phxcord-version.txt", Path.GetFileName(bakPath) + ".tmp" })
+                    {
+                        string p = Path.Combine(buildDir, f);
+                        if (File.Exists(p))
+                        {
+                            try
+                            {
+                                DeleteFileRetry(p);
+                            }
+                            catch
+                            {
+                                throw new IOException(zh
+                                    ? "部分檔案仍被開啟中的 Discord 使用，請先完全關閉 Discord 再點一次移除。"
+                                    : "Some files are locked by Discord. Please close Discord completely and try again.");
+                            }
                         }
                     }
                 }
             }
 
-            report(55, zh ? "正在移除插件與主題設定…" : "Removing plugin and theme files...");
+            report(62, zh ? "正在移除插件、主題與自動防護檔案…" : "Removing plugin, theme, and auto-guard files...");
             if (install != null && Directory.Exists(install.SunbirdHome))
             {
-                try { Directory.Delete(install.SunbirdHome, true); } catch { }
+                try
+                {
+                    DeleteDirectoryRetry(install.SunbirdHome);
+                }
+                catch
+                {
+                    throw new IOException(zh
+                        ? "無法完整刪除 Ember 設定資料夾（可能有檔案仍被防毒軟體或程式佔用），請關閉相關視窗後再點一次移除。"
+                        : "Could not fully remove the Ember data folder (a file may still be locked). Close any open explorer/Discord windows and try Uninstall again.");
+                }
             }
 
-            report(80, zh ? "正在清理舊版捷徑與殘留項目…" : "Cleaning up legacy shortcuts and items...");
+            report(84, zh ? "正在清理舊版捷徑與殘留項目…" : "Cleaning up legacy shortcuts and items...");
             CleanupLegacyShortcutsAndLauncher();
             RemoveLegacyPhxCordCerts();
 
@@ -5182,6 +5631,17 @@ namespace EmberInstaller
                     {
                         Console.Error.WriteLine("FAIL: Unpatch SHA256 mismatch");
                         return 11;
+                    }
+
+                    // 驗證安全保護：未修補的主程式即使旁邊殘留舊備份檔，Unpatch 也絕不能誤覆寫它喔
+                    byte[] fakeStaleBak = new byte[64];
+                    File.WriteAllBytes(PePatcher.GetBackupPath(testExe), fakeStaleBak);
+                    bool staleResult = PePatcher.Unpatch(testExe);
+                    if (staleResult || File.Exists(PePatcher.GetBackupPath(testExe)) ||
+                        !string.Equals(origSha, CoreEngine.Sha256Hex(File.ReadAllBytes(testExe)), StringComparison.Ordinal))
+                    {
+                        Console.Error.WriteLine("FAIL: Unpatch safety guard failed on unpatched exe with stale backup");
+                        return 12;
                     }
                 }
                 finally
@@ -6158,7 +6618,8 @@ namespace EmberInstaller
             if (cur == null) return;
             bool zh = (_lang == UiLang.ZhTW);
 
-            if (CoreEngine.IsDiscordRunning(cur))
+            bool needCloseDiscord = CoreEngine.IsDiscordRunning(cur);
+            if (needCloseDiscord)
             {
                 var ans = MessageBox.Show(
                     this,
@@ -6169,7 +6630,6 @@ namespace EmberInstaller
                     MessageBoxButtons.YesNo,
                     MessageBoxIcon.Question);
                 if (ans != DialogResult.Yes) return;
-                CoreEngine.CloseDiscordProcesses(cur);
             }
 
             bool wantAppearance = _chkPlugins.Checked;
@@ -6182,6 +6642,11 @@ namespace EmberInstaller
             {
                 await Task.Run(delegate
                 {
+                    if (needCloseDiscord || CoreEngine.IsDiscordRunning(cur))
+                    {
+                        SafeUi(delegate { _lblProgressText.Text = zh ? "正在關閉 Discord…" : "Closing Discord..."; });
+                        CoreEngine.CloseDiscordProcesses(cur);
+                    }
                     CoreEngine.Install(cur, ThemeImportChoice.Empty(), wantAppearance, repair, lang,
                         delegate(int pct, string msg)
                         {
@@ -6255,19 +6720,19 @@ namespace EmberInstaller
                 MessageBoxIcon.Question);
             if (confirm != DialogResult.Yes) return;
 
-            if (cur != null && CoreEngine.IsDiscordRunning(cur))
-            {
-                CoreEngine.CloseDiscordProcesses(cur);
-            }
-
             UiLang lang = _lang;
             SetBusy(true);
-            _progress.Value = 10;
+            _progress.Value = 8;
 
             try
             {
                 await Task.Run(delegate
                 {
+                    if (cur != null && CoreEngine.IsDiscordRunning(cur))
+                    {
+                        SafeUi(delegate { _lblProgressText.Text = zh ? "正在關閉 Discord…" : "Closing Discord..."; });
+                        CoreEngine.CloseDiscordProcesses(cur);
+                    }
                     CoreEngine.Uninstall(cur, lang, delegate(int pct, string msg)
                     {
                         SafeUi(delegate
@@ -6282,7 +6747,7 @@ namespace EmberInstaller
                 SetBusy(false);
                 MessageBox.Show(
                     this,
-                    zh ? "已還原完成。" : "Uninstalled.",
+                    zh ? "已完整還原為官方原版 Discord！" : "Uninstalled and restored original Discord!",
                     Text,
                     MessageBoxButtons.OK,
                     MessageBoxIcon.Information);
@@ -6291,7 +6756,13 @@ namespace EmberInstaller
             {
                 SetBusy(false);
                 _progress.Value = 0;
-                MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                _lblProgressText.Text = zh ? "移除失敗。" : "Uninstall failed.";
+                MessageBox.Show(
+                    this,
+                    (zh ? "移除失敗：\n" : "Uninstall failed:\n") + CoreEngine.FormatFriendlyError(ex, _lang),
+                    Text,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Error);
             }
         }
 
@@ -6322,7 +6793,7 @@ namespace EmberInstaller
             }
             catch (Exception ex)
             {
-                MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, CoreEngine.FormatFriendlyError(ex, _lang), Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
     }
