@@ -2712,8 +2712,8 @@ namespace EmberInstaller
                 if (ext == null || imgBytes == null)
                 {
                     throw new InvalidDataException(zh
-                        ? "只支援 PNG 或 JPG/JPEG 格式的圖片檔。"
-                        : "Only PNG or JPG/JPEG image files are supported.");
+                        ? "只支援 PNG、JPG/JPEG、BMP 或 GIF 格式的圖片檔。"
+                        : "Only PNG, JPG/JPEG, BMP, or GIF image files are supported.");
                 }
                 string imgName = "custom-bg" + ext;
                 File.WriteAllBytes(Path.Combine(themesDir, imgName), imgBytes);
@@ -3505,16 +3505,48 @@ namespace EmberInstaller
                 // Themes tab
                 new KeyValuePair<string, string>("One theme shows at a time. Turning it off brings back Discord's colors.", "同時僅套用一個主題，關閉開關即可恢復原版配色。"),
                 new KeyValuePair<string, string>("Open Themes Folder", "開啟主題資料夾"),
-                new KeyValuePair<string, string>("Import a .theme.css file or link, or put one in the themes folder.", "可匯入 .theme.css 主題檔，或直接放入主題資料夾。"),
+                new KeyValuePair<string, string>("Import a .theme.css file or link, or put one in the themes folder.", "可匯入 .theme.css 主題檔；要上傳本機背景圖片請點頂部調色盤、輸入 /wallpaper，或在 Ember 安裝器直接上傳。"),
+                new KeyValuePair<string, string>("Icon packs", "圖示包"),
+                new KeyValuePair<string, string>("Import an icon pack from a link or a file, or put one in the icon-packs folder.", "可從連結或檔案匯入圖示包，或直接放入 icon-packs 資料夾。"),
 
                 // Catalog tab
                 new KeyValuePair<string, string>("Desktop Ready", "支援桌面版"),
                 new KeyValuePair<string, string>("Partial Desktop Support", "部分支援桌面版"),
                 new KeyValuePair<string, string>("Add Repository", "新增插件來源"),
+                new KeyValuePair<string, string>("Remove Repository", "移除來源"),
+                new KeyValuePair<string, string>("Refresh", "重新整理"),
                 new KeyValuePair<string, string>("Hide Installed", "隱藏已安裝"),
                 new KeyValuePair<string, string>("Fetching catalog...", "正在載入插件清單…"),
                 new KeyValuePair<string, string>("Could not reach catalog", "無法連線至插件商店"),
                 new KeyValuePair<string, string>("Plugin Repositories", "第三方插件來源"),
+                new KeyValuePair<string, string>("Sunbird does not review plugins from these. Install only from people you trust.", "Ember 不會審核第三方來源的插件，請僅從信任的來源安裝。"),
+
+                // Modals, general buttons, notifications & tray
+                new KeyValuePair<string, string>("Close", "關閉"),
+                new KeyValuePair<string, string>("Cancel", "取消"),
+                new KeyValuePair<string, string>("Save & Reload", "儲存並重載"),
+                new KeyValuePair<string, string>("Copy Source", "複製原始碼"),
+                new KeyValuePair<string, string>("Delete", "刪除"),
+                new KeyValuePair<string, string>("Uninstall", "解除安裝"),
+                new KeyValuePair<string, string>("Reset", "重置"),
+                new KeyValuePair<string, string>("Install Plugin", "安裝插件"),
+                new KeyValuePair<string, string>("Open DevTools", "開啟開發者工具"),
+                new KeyValuePair<string, string>("Tray Icon", "系統匣圖示"),
+                new KeyValuePair<string, string>("Appearance", "外觀"),
+                new KeyValuePair<string, string>("Chat", "聊天"),
+                new KeyValuePair<string, string>("Use the full width below plugin buttons when your message wraps.", "訊息換行時在插件按鈕下方使用完整寬度。"),
+                new KeyValuePair<string, string>("Update available", "有可用更新"),
+                new KeyValuePair<string, string>("Restart to apply", "重開套用"),
+                new KeyValuePair<string, string>("Sunbird ready", "Ember 已就緒"),
+                new KeyValuePair<string, string>("Sunbird safe mode", "Ember 安全模式"),
+                new KeyValuePair<string, string>("Sunbird update available", "Ember 有可用更新"),
+                new KeyValuePair<string, string>("restart to apply", "重新啟動以套用"),
+                new KeyValuePair<string, string>("restart to update", "重新啟動以更新"),
+                new KeyValuePair<string, string>("Reload All Plugins", "全部重載插件"),
+                new KeyValuePair<string, string>("Copy DevTools URL", "複製開發者工具網址"),
+                new KeyValuePair<string, string>("You restarted without plugins.", "你已選擇無插件重啟。"),
+                new KeyValuePair<string, string>("Discord crashed or froze twice in a row.", "偵測到 Discord 連續兩次異常閃退或無回應。"),
+                new KeyValuePair<string, string>("Sunbird - Patch Error", "Ember - 補丁錯誤"),
 
                 // Updater tab
                 new KeyValuePair<string, string>("Sunbird Updates", "引擎更新"),
@@ -3565,7 +3597,7 @@ namespace EmberInstaller
             var wantedRvas = new HashSet<uint>();
             string[] extraKeys = new[]
             {
-                "Reinstall", "Delete", "Themes", "Sunbird", "Developer", "Plugins", "Plugin Catalog"
+                "Reinstall", "Delete", "Themes", "Sunbird", "Developer", "Plugins", "Plugin Catalog", "Settings", "Run"
             };
             foreach (string k in extraKeys)
             {
@@ -3833,6 +3865,38 @@ namespace EmberInstaller
                         patchLeaAt(lr, 14, "插件商店");
                 }
             }
+            // 插件詳情彈窗內的 Settings 標題（僅限 lea r8 + 後接 sunbird-setting，絕對不會誤改 locate::settings_sidebar 的比對字串喔！）
+            foreach (uint r in findRvas("Settings"))
+            {
+                int rOff = (int)(rdataPtr + (r - rdataVa));
+                if (!MatchesAsciiAt(work, rOff + 9, "sunbird-setting-")) continue;
+                if (!leaMap.ContainsKey(r)) continue;
+                foreach (uint lr in leaMap[r])
+                {
+                    int lf = (int)(textPtr + (lr - textVa));
+                    if (work[lf] == 0x4C && ((work[lf + 2] >> 3) & 7) == 0) // lea r8
+                        patchLeaAt(lr, 8, "設定");
+                }
+            }
+            // 插件設定彈窗內的動作按鈕 Run（精準比對前置 mov esi, 3 + lea rcx, "Run"）
+            foreach (uint r in findRvas("Run"))
+            {
+                if (!leaMap.ContainsKey(r)) continue;
+                foreach (uint lr in leaMap[r])
+                {
+                    int lf = (int)(textPtr + (lr - textVa));
+                    if (lf >= textMin + 5 &&
+                        work[lf] == 0x48 && ((work[lf + 2] >> 3) & 7) == 1 && // lea rcx
+                        work[lf - 5] == 0xBE && BitConverter.ToInt32(work, lf - 4) == 3)
+                    {
+                        var zRun = addStr("執行");
+                        int newDisp = (int)((long)zRun.Key - (long)(lr + 7));
+                        Array.Copy(BitConverter.GetBytes(newDisp), 0, work, lf + 3, 4);
+                        Array.Copy(BitConverter.GetBytes(zRun.Value), 0, work, lf - 4, 4);
+                        sites++;
+                    }
+                }
+            }
 
             // 3b. Patch Catalog `Reinstall` / `Install` button pair (`lea rax, "Reinstall"; lea r15, "Install"` + `lea rdi, [rax*2+7]`)
             if (anchorReinstall != 0)
@@ -3953,7 +4017,7 @@ namespace EmberInstaller
                     { "custom-sounds", "自訂音效", "靜音或替換各項 Discord 提示音效（已播放音效需重啟套用）" },
                     { "custom-timestamps", "自訂時間格式", "依自訂格式顯示訊息時間，可包含秒數" },
                     { "dearrow", "YouTube 標題淨化", "使用 DeArrow 替換 YouTube 嵌入預覽的標題與縮圖" },
-                    { "desktop-themes", "外觀主題引擎", "支援桌面版即時載入 .theme.css 外觀主題" },
+                    { "desktop-themes", "外觀主題引擎", "支援桌面版即時套用 .theme.css（上傳背景圖片請用「Ember 背景圖片與調色盤」或 /wallpaper）" },
                     { "disable-call-idle", "停用語音閒置踢出", "防止私訊通話獨處 3 分鐘自動掛斷或被移至掛機頻道" },
                     { "double-click-voice-channel", "雙擊加入語音", "改為雙擊語音頻道才加入，避免誤觸" },
                     { "edit-users", "自訂他人暱稱", "為聯絡人設定僅自己可見的備註名稱（右鍵或 /editname）" },
@@ -4032,7 +4096,7 @@ namespace EmberInstaller
                     { "view-icons", "頭像與圖示檢視", "在媒體檢視器中檢視、複製與儲存頭像及伺服器圖示" },
                     { "view-raw", "檢視原始訊息", "以純文字與 JSON 檢視器查看訊息原始內容" },
                     { "voice-indicator", "語音狀態標示", "在已加入語音頻道的使用者名稱旁顯示喇叭圖示" },
-                    { "ember-theme", "Ember 外觀與調色盤", "調色盤、背景暗度與頻道／介面框透明度調整（/bg）" },
+                    { "ember-theme", "Ember 背景圖片與調色盤", "直接上傳本機背景圖片（PNG/JPG/BMP）、調色盤、背景暗度與頻道框體（/bg、/wallpaper）" },
                     { "ember-emoji", "跨群表情與連結", "無 Nitro 跨群傳送動態／自訂表情與貼圖連結" },
                     { "ember-helper", "Ember 實用工具", "伺服器資訊（/serverinfo）、訊息複製純文字與快捷指令（/ember）" }
                 };
@@ -4477,7 +4541,7 @@ namespace EmberInstaller
             string dllDest = Path.Combine(install.AppDir, "phoenix.dll");
             string dllOrig = Path.Combine(install.AppDir, "phoenix.dll.orig");
             string stampPath = Path.Combine(install.AppDir, "phxcord-version.txt");
-            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh4" : "en1");
+            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh5" : "en1");
             bool needDll = repair || !File.Exists(dllDest) ||
                 !File.Exists(stampPath) ||
                 !string.Equals(File.ReadAllText(stampPath).Trim(), desiredStamp, StringComparison.Ordinal);
@@ -6020,6 +6084,7 @@ namespace EmberInstaller
 
         private UiLang _lang = UiLang.ZhTW;
         private List<DiscordInstall> _installs = new List<DiscordInstall>();
+        private ThemeImportChoice _pendingThemeChoice;
         private bool _busy;
 
         private Label _lblTitle;
@@ -6032,6 +6097,12 @@ namespace EmberInstaller
         private Label _lblModState;
         private ComboBox _cmbInstalls;
         private RoundedButton _btnBrowseDiscord;
+
+        private Panel _cardBg;
+        private Label _lblBgTitle;
+        private Label _lblBgHint;
+        private RoundedButton _btnUploadBg;
+        private RoundedButton _btnClearBg;
 
         private Panel _cardOptions;
         private Label _lblOptionsHeader;
@@ -6056,7 +6127,7 @@ namespace EmberInstaller
         {
             _lang = initialLang;
             Text = "Ember";
-            ClientSize = new Size(500, 344);
+            ClientSize = new Size(500, 412);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -6164,7 +6235,7 @@ namespace EmberInstaller
             Controls.Add(_btnLang);
 
             // Card 1: Discord 自動偵測狀態
-            _cardStatus = CreateCard(24, 78, 452, 74);
+            _cardStatus = CreateCard(24, 76, 452, 70);
             _lblStatusHeader = new Label
             {
                 Location = new Point(14, 10),
@@ -6176,7 +6247,7 @@ namespace EmberInstaller
             };
             _lblDiscordFound = new Label
             {
-                Location = new Point(16, 14),
+                Location = new Point(16, 12),
                 Size = new Size(334, 22),
                 Font = new Font("Microsoft JhengHei UI", 9.8f, FontStyle.Bold),
                 ForeColor = TextPrimary,
@@ -6184,7 +6255,7 @@ namespace EmberInstaller
             };
             _lblModState = new Label
             {
-                Location = new Point(16, 40),
+                Location = new Point(16, 38),
                 Size = new Size(334, 20),
                 Font = new Font("Microsoft JhengHei UI", 8.8f, FontStyle.Regular),
                 ForeColor = TextMuted,
@@ -6192,7 +6263,7 @@ namespace EmberInstaller
             };
             _cmbInstalls = new ComboBox
             {
-                Location = new Point(226, 12),
+                Location = new Point(226, 10),
                 Size = new Size(124, 24),
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = BgDark,
@@ -6203,7 +6274,7 @@ namespace EmberInstaller
 
             _btnBrowseDiscord = new RoundedButton
             {
-                Location = new Point(358, 21),
+                Location = new Point(358, 19),
                 Size = new Size(80, 32),
                 Font = new Font("Microsoft JhengHei UI", 8.5f, FontStyle.Bold),
                 ForeColor = TextPrimary,
@@ -6221,13 +6292,66 @@ namespace EmberInstaller
             _cardStatus.Controls.Add(_btnBrowseDiscord);
             Controls.Add(_cardStatus);
 
+            // Card 2: 背景主題圖片一鍵上傳區，讓開拓者跟大家都能直接上傳喜歡的照片喔
+            _cardBg = CreateCard(24, 154, 452, 66);
+            _lblBgTitle = new Label
+            {
+                Location = new Point(16, 11),
+                Size = new Size(320, 22),
+                Font = new Font("Microsoft JhengHei UI", 9.3f, FontStyle.Bold),
+                ForeColor = TextPrimary,
+                AutoEllipsis = true,
+                UseMnemonic = false
+            };
+            _lblBgHint = new Label
+            {
+                Location = new Point(16, 36),
+                Size = new Size(320, 20),
+                Font = new Font("Microsoft JhengHei UI", 8.3f, FontStyle.Regular),
+                ForeColor = TextMuted,
+                AutoEllipsis = true,
+                UseMnemonic = false
+            };
+            _btnClearBg = new RoundedButton
+            {
+                Location = new Point(284, 17),
+                Size = new Size(54, 32),
+                Font = new Font("Microsoft JhengHei UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(255, 168, 178),
+                NormalBack = Color.FromArgb(48, 28, 34),
+                HoverBack = Color.FromArgb(66, 36, 44),
+                BorderCol = Color.FromArgb(128, 62, 74),
+                CornerRadius = 8,
+                Visible = false
+            };
+            _btnClearBg.Click += delegate { ClearBackgroundImage(); };
+
+            _btnUploadBg = new RoundedButton
+            {
+                Location = new Point(344, 17),
+                Size = new Size(94, 32),
+                Font = new Font("Microsoft JhengHei UI", 8.6f, FontStyle.Bold),
+                ForeColor = AccentEmberHover,
+                NormalBack = Color.FromArgb(36, 28, 25),
+                HoverBack = Color.FromArgb(50, 36, 30),
+                BorderCol = Color.FromArgb(160, 88, 44),
+                CornerRadius = 8
+            };
+            _btnUploadBg.Click += delegate { UploadBackgroundImage(); };
+
+            _cardBg.Controls.Add(_lblBgTitle);
+            _cardBg.Controls.Add(_lblBgHint);
+            _cardBg.Controls.Add(_btnClearBg);
+            _cardBg.Controls.Add(_btnUploadBg);
+            Controls.Add(_cardBg);
+
             // 簡潔單行選項：內建背景與調色盤工具
             _cardOptions = new Panel { Visible = false };
             _lblOptionsHeader = new Label { Visible = false };
             _lblOptionsHint = new Label { Visible = false };
             _chkPlugins = new CheckBox
             {
-                Location = new Point(26, 166),
+                Location = new Point(26, 230),
                 Size = new Size(450, 22),
                 Checked = true,
                 ForeColor = TextPrimary,
@@ -6239,7 +6363,7 @@ namespace EmberInstaller
             // 進度條與狀態提示
             _progress = new FlatProgressBar
             {
-                Location = new Point(24, 200),
+                Location = new Point(24, 264),
                 Size = new Size(452, 8),
                 Value = 0
             };
@@ -6247,7 +6371,7 @@ namespace EmberInstaller
 
             _lblProgressText = new Label
             {
-                Location = new Point(24, 214),
+                Location = new Point(24, 278),
                 Size = new Size(452, 20),
                 Font = new Font("Microsoft JhengHei UI", 8.8f, FontStyle.Regular),
                 ForeColor = TextMuted,
@@ -6258,7 +6382,7 @@ namespace EmberInstaller
             // 主要操作列（精簡為 3 顆清楚的按鈕）
             _btnInstall = new RoundedButton
             {
-                Location = new Point(24, 246),
+                Location = new Point(24, 310),
                 Size = new Size(214, 42),
                 Font = new Font("Microsoft JhengHei UI", 10.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(20, 14, 10),
@@ -6278,7 +6402,7 @@ namespace EmberInstaller
 
             _btnLaunch = new RoundedButton
             {
-                Location = new Point(248, 246),
+                Location = new Point(248, 310),
                 Size = new Size(124, 42),
                 Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Bold),
                 ForeColor = AccentEmberHover,
@@ -6292,7 +6416,7 @@ namespace EmberInstaller
 
             _btnUninstall = new RoundedButton
             {
-                Location = new Point(382, 246),
+                Location = new Point(382, 310),
                 Size = new Size(94, 42),
                 Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(255, 168, 178),
@@ -6307,7 +6431,7 @@ namespace EmberInstaller
             // 底部提示與連結
             _lblFooterTip = new Label
             {
-                Location = new Point(24, 306),
+                Location = new Point(24, 372),
                 Size = new Size(288, 20),
                 Font = new Font("Microsoft JhengHei UI", 8.3f, FontStyle.Regular),
                 ForeColor = TextMuted,
@@ -6317,7 +6441,7 @@ namespace EmberInstaller
 
             _lnkDiagnose = new LinkLabel
             {
-                Location = new Point(314, 306),
+                Location = new Point(314, 372),
                 Size = new Size(76, 20),
                 TextAlign = ContentAlignment.MiddleRight,
                 LinkColor = AccentEmberHover,
@@ -6330,7 +6454,7 @@ namespace EmberInstaller
 
             _lnkOpenFolder = new LinkLabel
             {
-                Location = new Point(394, 306),
+                Location = new Point(394, 372),
                 Size = new Size(82, 20),
                 TextAlign = ContentAlignment.MiddleRight,
                 LinkColor = AccentEmberHover,
@@ -6531,11 +6655,16 @@ namespace EmberInstaller
             _btnUninstall.Text = zh ? "移除" : "Uninstall";
             _btnLaunch.Text = zh ? "開啟 Discord" : "Launch Discord";
             _btnBrowseDiscord.Text = zh ? "選擇…" : "Browse...";
+            _btnUploadBg.Text = zh ? "上傳圖片…" : "Upload...";
+            _btnClearBg.Text = zh ? "清除" : "Clear";
+            _lblBgHint.Text = zh
+                ? "支援 PNG / JPG / BMP 圖片或 .theme.css 主題檔"
+                : "Supports PNG / JPG / BMP images or .theme.css";
             _lnkDiagnose.Text = zh ? "疑難排解" : "Diagnose";
             _lnkOpenFolder.Text = zh ? "設定資料夾" : "Folder";
             _lblFooterTip.Text = zh
-                ? "安裝後在 Discord 內用 /bg 或頂部調色盤換背景"
-                : "Use top palette icon or /bg inside Discord";
+                ? "安裝後也可在 Discord 內點頂部調色盤或 /bg 換圖"
+                : "Also customize live inside Discord (/bg)";
 
             if (!_busy && _progress.Value == 0)
             {
@@ -6598,7 +6727,153 @@ namespace EmberInstaller
             _btnRepair.Enabled = canAct;
             _btnUninstall.Enabled = !_busy && hasRemnant;
             _btnLaunch.Enabled = !_busy && cur != null;
+            _btnUploadBg.Enabled = canAct;
+
+            string activeTheme = (cur != null) ? CoreEngine.GetActiveThemeFile(cur) : null;
+            bool hasPendingBg = (_pendingThemeChoice != null && _pendingThemeChoice.Kind != ThemeImportKind.None && !string.IsNullOrEmpty(_pendingThemeChoice.FilePath));
+            bool hasBg = hasPendingBg || !string.IsNullOrEmpty(activeTheme);
+            _btnClearBg.Visible = hasBg;
+            _btnClearBg.Enabled = canAct && hasBg;
+            int bgTextW = hasBg ? 260 : 320;
+            _lblBgTitle.Width = bgTextW;
+            _lblBgHint.Width = bgTextW;
+            if (hasPendingBg)
+            {
+                string fn = Path.GetFileName(_pendingThemeChoice.FilePath);
+                _lblBgTitle.Text = zh ? ("背景主題：待套用（" + fn + "）") : ("Background: Ready (" + fn + ")");
+                _lblBgTitle.ForeColor = AccentEmberHover;
+            }
+            else if (!string.IsNullOrEmpty(activeTheme))
+            {
+                string shortName = activeTheme.EndsWith(".theme.css", StringComparison.OrdinalIgnoreCase)
+                    ? activeTheme.Substring(0, activeTheme.Length - ".theme.css".Length)
+                    : activeTheme;
+                _lblBgTitle.Text = zh ? ("背景主題：" + shortName) : ("Background: " + shortName);
+                _lblBgTitle.ForeColor = Color.FromArgb(132, 232, 186);
+            }
+            else
+            {
+                _lblBgTitle.Text = zh ? "背景主題：原版外觀（可上傳圖片）" : "Background: Default (upload image)";
+                _lblBgTitle.ForeColor = TextPrimary;
+            }
+
             _lnkOpenFolder.Visible = cur != null && Directory.Exists(cur.SunbirdHome);
+            _lnkDiagnose.Location = new Point(_lnkOpenFolder.Visible ? 314 : 400, 372);
+        }
+
+        private async void UploadBackgroundImage()
+        {
+            var cur = SelectedInstall();
+            if (cur == null || _busy) return;
+            bool zh = (_lang == UiLang.ZhTW);
+
+            using (var dlg = new OpenFileDialog())
+            {
+                dlg.Title = zh ? "選擇要上傳的背景圖片或主題檔" : "Select Background Image or Theme";
+                dlg.Filter = zh
+                    ? "背景圖片或主題檔 (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.theme.css)|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.theme.css|背景圖片 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|主題檔 (*.theme.css;*.css)|*.theme.css;*.css"
+                    : "Images or Themes (*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.theme.css)|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.theme.css|Images (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif|Theme CSS (*.theme.css;*.css)|*.theme.css;*.css";
+                dlg.CheckFileExists = true;
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+
+                string chosen = dlg.FileName;
+                bool isCss = chosen.EndsWith(".css", StringComparison.OrdinalIgnoreCase);
+                var choice = new ThemeImportChoice
+                {
+                    Kind = isCss ? ThemeImportKind.ThemeCssFile : ThemeImportKind.ImageFile,
+                    FilePath = chosen,
+                    AccentHex = "#f97316",
+                    DimPercent = 48,
+                    PanelPercent = 38
+                };
+                _chkPlugins.Checked = true;
+
+                // 若尚未安裝 Ember，先記住這張圖片，等點「一鍵安裝」時一併套用喔
+                if (!CoreEngine.IsInstalled(cur))
+                {
+                    _pendingThemeChoice = choice;
+                    _lblProgressText.Text = zh
+                        ? "已選好背景圖片，點擊「一鍵安裝」就會自動套用喔！"
+                        : "Background selected! Click Install to apply it automatically.";
+                    UpdateStatusText();
+                    return;
+                }
+
+                // 若已安裝 Ember，立刻轉換最佳化並套用到 Discord 主題資料夾呢
+                UiLang lang = _lang;
+                SetBusy(true);
+                _progress.Value = 25;
+                _lblProgressText.Text = zh ? "正在上傳並最佳化背景圖片…" : "Uploading and optimizing background image...";
+                try
+                {
+                    string appliedTheme = null;
+                    await Task.Run(delegate
+                    {
+                        appliedTheme = CoreEngine.ApplyVisualStudioLive(cur, choice, lang);
+                        if (CoreEngine.GetMissingThemeComponents(cur).Count > 0)
+                        {
+                            CoreEngine.EnsureThemeSupportInstalled(cur, lang, delegate(int pct, string msg)
+                            {
+                                SafeUi(delegate
+                                {
+                                    _progress.Value = Math.Max(45, pct);
+                                    _lblProgressText.Text = msg;
+                                });
+                            });
+                        }
+                    });
+                    _pendingThemeChoice = null;
+                    _progress.Value = 100;
+                    _lblProgressText.Text = zh
+                        ? "背景圖片已套用！之後也可在 Discord 內用 /bg 調整暗度與配色。"
+                        : "Background applied! Fine-tune dimness & colors inside Discord via /bg.";
+                    SetBusy(false);
+                    MessageBox.Show(
+                        this,
+                        zh
+                            ? "背景圖片已經上傳並套用完成！\n\n• 若 Discord 正在執行，重開 Discord（或在 Ember 設定 → 外觀主題 切換開關）即可立即顯示。\n• 之後在 Discord 內點頂部調色盤或輸入 /bg，就能隨時調整暗度、框體透明度與配色。"
+                            : "Background image uploaded and applied!\n\n• If Discord is open, restart Discord (or toggle the theme in Settings -> Themes) to see it.\n• Use the top palette icon or /bg inside Discord anytime to adjust dimness, opacity & colors.",
+                        Text,
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Information);
+                }
+                catch (Exception ex)
+                {
+                    SetBusy(false);
+                    _progress.Value = 0;
+                    _lblProgressText.Text = zh ? "背景上傳失敗。" : "Background upload failed.";
+                    MessageBox.Show(
+                        this,
+                        (zh ? "背景上傳失敗：\n" : "Background upload failed:\n") + CoreEngine.FormatFriendlyError(ex, _lang),
+                        Text,
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                }
+            }
+        }
+
+        private void ClearBackgroundImage()
+        {
+            var cur = SelectedInstall();
+            bool zh = (_lang == UiLang.ZhTW);
+            if (_pendingThemeChoice != null)
+            {
+                _pendingThemeChoice = null;
+                _lblProgressText.Text = zh ? "已取消待套用的背景圖片。" : "Cleared pending background selection.";
+                UpdateStatusText();
+                return;
+            }
+            if (cur == null) return;
+            try
+            {
+                CoreEngine.ClearActiveThemeLive(cur);
+                _lblProgressText.Text = zh ? "已清除背景圖片，恢復 Discord 原版外觀。" : "Background cleared (restored default Discord appearance).";
+                UpdateStatusText();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, CoreEngine.FormatFriendlyError(ex, _lang), Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         private void SetBusy(bool busy)
@@ -6607,6 +6882,8 @@ namespace EmberInstaller
             _chkPlugins.Enabled = !busy;
             _cmbInstalls.Enabled = !busy;
             _btnBrowseDiscord.Enabled = !busy;
+            _btnUploadBg.Enabled = !busy;
+            _btnClearBg.Enabled = !busy;
             _lnkDiagnose.Enabled = !busy;
             _btnLang.Enabled = !busy;
             UpdateStatusText();
@@ -6633,6 +6910,7 @@ namespace EmberInstaller
             }
 
             bool wantAppearance = _chkPlugins.Checked;
+            var pendingTheme = _pendingThemeChoice ?? ThemeImportChoice.Empty();
             UiLang lang = _lang;
 
             SetBusy(true);
@@ -6647,7 +6925,7 @@ namespace EmberInstaller
                         SafeUi(delegate { _lblProgressText.Text = zh ? "正在關閉 Discord…" : "Closing Discord..."; });
                         CoreEngine.CloseDiscordProcesses(cur);
                     }
-                    CoreEngine.Install(cur, ThemeImportChoice.Empty(), wantAppearance, repair, lang,
+                    CoreEngine.Install(cur, pendingTheme, wantAppearance, repair, lang,
                         delegate(int pct, string msg)
                         {
                             SafeUi(delegate
@@ -6658,6 +6936,7 @@ namespace EmberInstaller
                         });
                 });
 
+                _pendingThemeChoice = null;
                 RefreshDetection();
                 SetBusy(false);
 
@@ -6743,6 +7022,7 @@ namespace EmberInstaller
                     });
                 });
 
+                _pendingThemeChoice = null;
                 RefreshDetection();
                 SetBusy(false);
                 MessageBox.Show(

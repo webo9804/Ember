@@ -1,4 +1,4 @@
-// @description {{DESC:Ember 內建背景與外觀：在 Discord 內直接選背景圖、調色盤、背景暗度與頻道框體（/bg、/wallpaper）|Ember Appearance: in-Discord wallpaper picker, color palette, dimness & UI box opacity (/bg, /wallpaper)}}
+// @description {{DESC:Ember 內建背景圖片上傳與外觀調色盤：在 Discord 內直接上傳本機背景圖片（PNG/JPG/BMP）、調色盤、背景暗度與頻道框體（/bg、/wallpaper）|Ember Appearance: in-Discord wallpaper image uploader, color palette, dimness & UI box opacity (/bg, /wallpaper)}}
 // @version 2.3.0
 // @author Ember
 // @permissions native
@@ -17,8 +17,8 @@ const T = IS_EN
   ? {
       panelTitle: "Ember Appearance",
       badgePrefix: "Color ",
-      headerBtnLabel: "Ember Appearance",
-      btnPickWallpaper: "Pick Image / Import Theme...",
+      headerBtnLabel: "Ember Wallpaper & Colors",
+      btnPickWallpaper: "Upload Background Image / Theme...",
       btnPicking: "Waiting for file dialog...",
       secThemeTitle: "Active Background",
       optNone: "Default Discord",
@@ -46,9 +46,9 @@ const T = IS_EN
       toastPickBusy: "File dialog is already open.",
       toastPickFailed: "Could not apply background: ",
       cmdBgDesc: "Open Ember Appearance panel (wallpaper, colors, boxes)",
-      cmdWallDesc: "Pick a background image or .theme.css directly inside Discord",
-      setPickTitle: "Pick Background Image / Theme...",
-      setPickDesc: "Select a PNG/JPG/BMP wallpaper or .theme.css file right inside Discord",
+      cmdWallDesc: "Upload a background image or .theme.css directly inside Discord",
+      setPickTitle: "Upload Background Image / Theme...",
+      setPickDesc: "Upload a PNG/JPG/BMP wallpaper or .theme.css file right inside Discord",
       setOpenTitle: "Open Appearance Panel (/bg)",
       setOpenDesc: "Adjust wallpaper, colors, dimness, and channel/UI boxes live",
       setHeaderTitle: "Top Bar Shortcut",
@@ -78,10 +78,10 @@ const T = IS_EN
       ],
     }
   : {
-      panelTitle: "Ember 外觀",
+      panelTitle: "Ember 外觀與背景",
       badgePrefix: "配色 ",
-      headerBtnLabel: "Ember 外觀",
-      btnPickWallpaper: "選擇背景圖片 / 匯入主題…",
+      headerBtnLabel: "Ember 外觀與背景",
+      btnPickWallpaper: "上傳背景圖片 / 匯入主題…",
       btnPicking: "等待選擇檔案…",
       secThemeTitle: "背景主題",
       optNone: "原版外觀",
@@ -100,18 +100,18 @@ const T = IS_EN
       toastAppliedColor: "已套用配色：",
       toastCleared: "已恢復原版外觀。",
       toastReset: "已重置數值。",
-      toastNoTheme: "請先點「選擇背景圖片」套用一張背景。",
+      toastNoTheme: "請先點「上傳背景圖片」套用一張背景。",
       toastThemeOn: "已切換：",
       toastWallpaperApplied: "已套用背景：",
       toastNativeNeeded:
-        "請先允許 ember-theme 執行原生選圖元件一次（點彈窗 Allow Native Code，或至 插件 → ember-theme 允許）。",
-      toastLoadingPicker: "正在準備背景選圖工具…",
+        "請先允許 ember-theme 執行原生選圖元件一次（點彈窗 Allow Native Code，或至 插件管理 → Ember 背景圖片與調色盤 允許）。",
+      toastLoadingPicker: "正在準備圖片上傳工具…",
       toastPickBusy: "選檔視窗已經開啟中。",
       toastPickFailed: "無法套用背景：",
-      cmdBgDesc: "開啟 Ember 外觀面板（選背景圖、調色盤、框體透明度）",
-      cmdWallDesc: "在 Discord 內直接選擇背景圖片或匯入 .theme.css",
-      setPickTitle: "選擇背景圖片 / 匯入主題…",
-      setPickDesc: "直接在 Discord 內挑選 PNG／JPG／BMP 背景圖或 .theme.css 主題檔",
+      cmdBgDesc: "開啟 Ember 外觀與背景面板（上傳背景圖、調色盤、框體透明度）",
+      cmdWallDesc: "在 Discord 內直接上傳背景圖片或匯入 .theme.css",
+      setPickTitle: "上傳背景圖片 / 匯入主題…",
+      setPickDesc: "直接在 Discord 內上傳 PNG／JPG／BMP 背景圖片或 .theme.css 主題檔",
       setOpenTitle: "開啟外觀面板（/bg）",
       setOpenDesc: "即時調整背景圖、配色、背景暗度與頻道／介面框透明度",
       setHeaderTitle: "頂部工具列快捷鈕",
