@@ -1,5 +1,5 @@
 // @description {{DESC:Ember 內建背景圖片上傳與外觀調色盤：在 Discord 內直接上傳本機背景圖片（PNG/JPG/BMP）、調色盤、背景暗度與頻道框體（/bg、/wallpaper）|Ember Appearance: in-Discord wallpaper image uploader, color palette, dimness & UI box opacity (/bg, /wallpaper)}}
-// @version 2.3.9
+// @version 2.3.10
 // @author Ember
 // @permissions native
 
@@ -7,9 +7,9 @@ const EMBER_LANG = "{{LANG}}";
 const IS_EN = EMBER_LANG === "en";
 
 const WALLPAPER_DLL_URL =
-  "https://github.com/webo9804/Ember/releases/download/v2.3.9/ember-wallpaper-windows-x86_64.dll";
+  "https://github.com/webo9804/Ember/releases/download/v2.3.10/ember-wallpaper-windows-x86_64.dll";
 const WALLPAPER_DLL_SHA256 =
-  "2bbd1241f1c3cbe5abdc850a7c91797608fa72fa5b3c279bd5718dbbb1c58675";
+  "7aba22b530ac5e29800a034cb74a0e2d28db9ab89a33cb06ac6e3c8a1c788fcf";
 
 const STORAGE_LOOK_KEY = "noWallpaperLook";
 
@@ -467,6 +467,28 @@ const studio = {
   panel: null,
 };
 
+let settingsObj = null;
+let syncingSettings = false;
+
+// 在配色或滑桿「確定落定」後同步回設定彈窗物件，避免 2D 調色盤／/bg／重置數值後設定頁仍顯示舊數字喔
+function syncSettingsMirror() {
+  if (!settingsObj || syncingSettings || studio.unloaded) return;
+  syncingSettings = true;
+  try {
+    const hexUp = studio.hex.toUpperCase();
+    if (settingsObj.accentColor !== studio.hex) settingsObj.accentColor = studio.hex;
+    if (settingsObj.colorCodeInput !== hexUp) settingsObj.colorCodeInput = hexUp;
+    if (settingsObj.dimPercent !== studio.dimPct) settingsObj.dimPercent = studio.dimPct;
+    if (settingsObj.panelPercent !== studio.panelPct) settingsObj.panelPercent = studio.panelPct;
+    if (settingsObj.glowPercent !== studio.glowPct) settingsObj.glowPercent = studio.glowPct;
+    if (settingsObj.tintPercent !== studio.tintPct) settingsObj.tintPercent = studio.tintPct;
+  } catch (_) {
+    // 若載入器不支援寫入設定物件則安全略過，絕不影響正常使用喔
+  } finally {
+    syncingSettings = false;
+  }
+}
+
 function applyPluginCssIfChanged(css) {
   if (!phoenix.themes || !phoenix.themes.setCss) return;
   const next = String(css || "");
@@ -482,13 +504,14 @@ function applyPluginCssIfChanged(css) {
 }
 
 function scheduleDeferredPanelRefresh() {
-  if (!studio.panel || !studio.panel.update || studio.unloaded) return;
+  if (studio.unloaded) return;
   const gen = ++studio.panelSyncGen;
   if (phoenix.sleep) {
     phoenix.sleep(240).then(
       () => {
         if (!studio.unloaded && gen === studio.panelSyncGen) {
-          refreshPanelFull();
+          if (studio.panel && studio.panel.update) refreshPanelFull();
+          syncSettingsMirror();
         }
       },
       () => {}
@@ -717,12 +740,13 @@ async function pickWallpaperFlow() {
     if (phoenix.ui && phoenix.ui.toast) phoenix.ui.toast(T.toastPickBusy);
     return;
   }
+  syncFromActiveTheme();
   // 在 await 載入原生 DLL 之前就先上鎖，避免連點兩下同時開出兩個選檔視窗喔！
   nativeState.picking = true;
   refreshPanelFull();
   try {
     const libId = await ensureWallpaperNative(false);
-    if (typeof libId !== "number") return;
+    if (studio.unloaded || typeof libId !== "number") return;
 
     const payload = JSON.stringify({
       accent: studio.hex,
@@ -747,11 +771,13 @@ async function pickWallpaperFlow() {
     // Poll worker thread non-blockingly so Discord stays 100% responsive while choosing file
     const maxPolls = 4000; // ~10 min max
     for (let i = 0; i < maxPolls; i++) {
+      if (studio.unloaded) return;
       if (phoenix.sleep) {
         await phoenix.sleep(150);
       } else {
         break;
       }
+      if (studio.unloaded) return;
       const st = phoenix.native.call(libId, "poll_pick_wallpaper", "") || "IDLE";
       if (st === "PENDING") continue;
       if (st === "CANCEL" || st === "IDLE") {
@@ -774,6 +800,7 @@ async function pickWallpaperFlow() {
             }
           }
           syncFromActiveTheme();
+          syncSettingsMirror();
           refreshPanelFull();
         }
         return;
@@ -792,7 +819,7 @@ async function pickWallpaperFlow() {
     }
   } finally {
     nativeState.picking = false;
-    refreshPanelFull();
+    if (!studio.unloaded) refreshPanelFull();
   }
 }
 
@@ -806,13 +833,14 @@ async function pickColorWheelFlow() {
     }
     return;
   }
+  syncFromActiveTheme();
   // 同樣在 await 前先上鎖，避免首次下載原生元件時連點重複觸發喔
   nativeState.pickingColor = true;
   refreshPanelFull();
   const origHex = studio.hex;
   try {
     const libId = await ensureWallpaperNative(false);
-    if (typeof libId !== "number") return;
+    if (studio.unloaded || typeof libId !== "number") return;
 
     const payload = JSON.stringify({
       hex: studio.hex,
@@ -851,6 +879,7 @@ async function pickColorWheelFlow() {
         const doneHex = normalizeHex(st.slice(5).trim());
         if (doneHex) {
           applyAccentColor(doneHex, true, false);
+          syncSettingsMirror();
         }
         refreshPanelFull();
         return;
@@ -858,6 +887,7 @@ async function pickColorWheelFlow() {
       if (st === "CANCEL" || st === "IDLE") {
         if (studio.hex !== origHex) {
           applyAccentColor(origHex, false, false);
+          syncSettingsMirror();
         }
         refreshPanelFull();
         return;
@@ -876,7 +906,7 @@ async function pickColorWheelFlow() {
     }
   } finally {
     nativeState.pickingColor = false;
-    refreshPanelFull();
+    if (!studio.unloaded) refreshPanelFull();
   }
 }
 
@@ -891,6 +921,7 @@ function clearAppearance() {
     } catch (_) {}
   }
   syncFromActiveTheme();
+  syncSettingsMirror();
   refreshPanelFull();
   if (phoenix.ui && phoenix.ui.toast) {
     phoenix.ui.toast(T.toastCleared);
@@ -963,6 +994,7 @@ function buildPanelSections() {
         if (phoenix.ui && phoenix.ui.toast) phoenix.ui.toast(String(err));
       }
       syncFromActiveTheme();
+      syncSettingsMirror();
       refreshPanelFull();
     },
   });
@@ -979,6 +1011,7 @@ function buildPanelSections() {
         primary: studio.hex.toLowerCase() === sw.hex.toLowerCase(),
         onPress() {
           applyAccentColor(sw.hex, true, false);
+          syncSettingsMirror();
           refreshPanelFull();
         },
       });
@@ -1022,6 +1055,7 @@ function buildPanelSections() {
             return;
           }
           applyAccentColor(parsed, true, false);
+          syncSettingsMirror();
           refreshPanelFull();
         },
       },
@@ -1256,6 +1290,7 @@ function resetDefaults() {
   }
   if (studio.hasGlow) applyNumericParam("glow", studio.glowPct / 100, true, false);
   if (studio.hasTint) applyNumericParam("tint", studio.tintPct / 100, true, false);
+  syncSettingsMirror();
   if (phoenix.ui && phoenix.ui.toast) phoenix.ui.toast(T.toastReset);
 }
 
@@ -1312,7 +1347,7 @@ function toggleStudioPanel() {
 syncFromActiveTheme();
 
 // 把 2D 全彩彩虹調色盤、色碼輸入與浮動 HSL 面板放最前面，點外觀頁的「調色盤」一開就能直接調色喔！
-const settings = phoenix.settings.define({
+settingsObj = phoenix.settings.define({
   openColorWheel: {
     type: "button",
     title: T.setColorWheelTitle,
@@ -1328,6 +1363,7 @@ const settings = phoenix.settings.define({
     description: T.setAccentDesc,
     default: studio.hex,
     onChange(val) {
+      if (syncingSettings) return;
       const parsed = normalizeHex(val);
       if (!parsed || parsed === studio.hex) return;
       ensureFreshThemeCache();
@@ -1342,11 +1378,13 @@ const settings = phoenix.settings.define({
     description: T.setColorCodeDesc,
     default: studio.hex.toUpperCase(),
     onChange(val) {
+      if (syncingSettings) return;
       const parsed = normalizeHex(val);
       if (!parsed) return;
       syncFromActiveTheme();
       if (parsed !== studio.hex) {
         applyAccentColor(parsed, true, false);
+        syncSettingsMirror();
         refreshPanelFull();
       }
     },
@@ -1367,6 +1405,7 @@ const settings = phoenix.settings.define({
     step: 1,
     default: studio.dimPct,
     onChange(val) {
+      if (syncingSettings) return;
       const next = Math.round(clamp(val, 10, 85));
       if (next === studio.dimPct) return;
       ensureFreshThemeCache();
@@ -1383,6 +1422,7 @@ const settings = phoenix.settings.define({
     step: 1,
     default: studio.panelPct,
     onChange(val) {
+      if (syncingSettings) return;
       const next = Math.round(clamp(val, 0, 85));
       if (next === studio.panelPct) return;
       ensureFreshThemeCache();
@@ -1399,6 +1439,7 @@ const settings = phoenix.settings.define({
     step: 1,
     default: studio.glowPct,
     onChange(val) {
+      if (syncingSettings) return;
       const next = Math.round(clamp(val, 0, 30));
       if (next === studio.glowPct) return;
       ensureFreshThemeCache();
@@ -1415,6 +1456,7 @@ const settings = phoenix.settings.define({
     step: 1,
     default: studio.tintPct,
     onChange(val) {
+      if (syncingSettings) return;
       const next = Math.round(clamp(val, 0, 35));
       if (next === studio.tintPct) return;
       ensureFreshThemeCache();
@@ -1458,6 +1500,10 @@ const settings = phoenix.settings.define({
     },
   },
 });
+
+if (studio.activeId) {
+  syncSettingsMirror();
+}
 
 // Restore persisted no-wallpaper custom colors on startup when no .theme.css is active
 if (!studio.activeId) {

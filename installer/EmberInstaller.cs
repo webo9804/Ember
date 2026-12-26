@@ -2797,6 +2797,8 @@ namespace EmberInstaller
             }
 
             var installedNow = new List<string>();
+            var failedPerf = new List<string>();
+            bool perfNetError = false;
             if (missingPerf.Count > 0 && !dryRun)
             {
                 if (report != null) report(15, zh ? "正在取得官方效能減負插件清單…" : "Fetching official lightweight performance plugins...");
@@ -2812,24 +2814,51 @@ namespace EmberInstaller
                     }
                 }
                 catch { }
-                var reg = FetchRegistry(loaderVer);
-                int done = 0;
-                foreach (string pn in missingPerf)
+                // 離線或連線逾時時溫柔略過插件下載，絕不中斷後面的本機快取清理喔！
+                Dictionary<string, RegistryEntry> reg = null;
+                try
                 {
-                    RegistryEntry entry;
-                    if (!reg.TryGetValue(pn, out entry)) continue;
-                    try
+                    reg = FetchRegistry(loaderVer);
+                }
+                catch
+                {
+                    perfNetError = true;
+                }
+                if (reg != null)
+                {
+                    int done = 0;
+                    foreach (string pn in missingPerf)
                     {
-                        if (report != null) report(20 + done * 15, zh ? ("正在安裝減負插件：" + pn) : ("Installing: " + pn));
-                        byte[] bytes = DownloadBytes(entry.Url, 30000);
-                        if (string.Equals(Sha256Hex(bytes), entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                        RegistryEntry entry;
+                        if (!reg.TryGetValue(pn, out entry))
                         {
-                            ReplaceFileSafe(Path.Combine(pluginsDir, pn + ".wasm"), bytes);
-                            installedNow.Add(pn);
+                            failedPerf.Add(pn);
+                            continue;
                         }
+                        try
+                        {
+                            if (report != null) report(20 + done * 15, zh ? ("正在安裝減負插件：" + pn) : ("Installing: " + pn));
+                            byte[] bytes = DownloadBytes(entry.Url, 30000);
+                            if (string.Equals(Sha256Hex(bytes), entry.Sha256, StringComparison.OrdinalIgnoreCase))
+                            {
+                                ReplaceFileSafe(Path.Combine(pluginsDir, pn + ".wasm"), bytes);
+                                installedNow.Add(pn);
+                            }
+                            else
+                            {
+                                failedPerf.Add(pn);
+                            }
+                        }
+                        catch
+                        {
+                            failedPerf.Add(pn);
+                        }
+                        done++;
                     }
-                    catch { }
-                    done++;
+                }
+                else
+                {
+                    failedPerf.AddRange(missingPerf);
                 }
             }
             if (!dryRun)
@@ -2837,11 +2866,24 @@ namespace EmberInstaller
                 EnsurePluginsEnabled(install, perfPlugins);
             }
 
-            sb.AppendLine(installedNow.Count > 0
-                ? (zh ? "[OK] 已安裝並啟用減負插件：" + string.Join(", ", installedNow.ToArray()) + "（阻擋遙測回傳、減少動畫重繪與移除任務廣告列）"
-                      : "[OK] Installed & enabled performance plugins: " + string.Join(", ", installedNow.ToArray()))
-                : (zh ? "[OK] 官方減負插件狀態：" + (missingPerf.Count == 0 ? "已完整啟用（no-telemetry / no-animations / no-ads）" : "待安裝：" + string.Join(", ", missingPerf.ToArray()))
-                      : "[OK] Lightweight performance plugins: " + (missingPerf.Count == 0 ? "all active (no-telemetry, no-animations, no-ads)" : "pending: " + string.Join(", ", missingPerf.ToArray()))));
+            if (installedNow.Count > 0)
+            {
+                sb.AppendLine(zh
+                    ? "[OK] 已安裝並啟用減負插件：" + string.Join(", ", installedNow.ToArray()) + "（阻擋遙測回傳、減少動畫重繪與移除任務廣告列）"
+                    : "[OK] Installed & enabled performance plugins: " + string.Join(", ", installedNow.ToArray()));
+            }
+            if (!dryRun && failedPerf.Count > 0)
+            {
+                sb.AppendLine(zh
+                    ? "[!] 部分減負插件暫無法連線下載（已安全略過，本機快取仍照常清理）：" + string.Join(", ", failedPerf.ToArray()) + (perfNetError ? "（目前離線或連線逾時）" : "")
+                    : "[!] Could not download performance plugins right now (skipped safely; cache cleanup still ran): " + string.Join(", ", failedPerf.ToArray()));
+            }
+            else if (installedNow.Count == 0)
+            {
+                sb.AppendLine(zh
+                    ? "[OK] 官方減負插件狀態：" + (missingPerf.Count == 0 ? "已完整啟用（no-telemetry / no-animations / no-ads）" : "待安裝：" + string.Join(", ", missingPerf.ToArray()))
+                    : "[OK] Lightweight performance plugins: " + (missingPerf.Count == 0 ? "all active (no-telemetry, no-animations, no-ads)" : "pending: " + string.Join(", ", missingPerf.ToArray())));
+            }
 
             // 2. 安全清理 Discord Phoenix 暫存快取（不動帳號、設定與聊天紀錄喔）
             if (report != null) report(68, zh ? "正在清理過期媒體快取與舊日誌…" : "Cleaning expired media cache and old logs...");
@@ -8235,8 +8277,8 @@ namespace EmberInstaller
                     MessageBox.Show(
                         this,
                         zh
-                            ? "背景圖片已經上傳並套用完成！\n\n• 若 Discord 正在執行，重開 Discord（或在 Ember 設定 → 外觀主題 切換開關）即可立即顯示。\n• 之後在 Discord 內點頂部調色盤或輸入 /bg，就能隨時調整暗度、框體透明度與配色。"
-                            : "Background image uploaded and applied!\n\n• If Discord is open, restart Discord (or toggle the theme in Settings -> Themes) to see it.\n• Use the top palette icon or /bg inside Discord anytime to adjust dimness, opacity & colors.",
+                            ? "背景圖片已經上傳並套用完成！\n\n• 若 Discord 正在執行，重開 Discord（或在 使用者設定 → Ember 設定 → 外觀主題 切換開關）即可立即顯示。\n• 之後可隨時在「外觀主題」點「上傳背景」／「調色盤」，或在聊天中輸入 /bg 調整暗度、框體透明度與配色。"
+                            : "Background image uploaded and applied!\n\n• If Discord is open, restart Discord (or toggle the theme in Settings -> Themes) to see it.\n• Customize dimness, opacity & colors anytime via Settings -> Themes, Plugins -> ember-theme, or /bg.",
                         Text,
                         MessageBoxButtons.OK,
                         MessageBoxIcon.Information);
@@ -8365,14 +8407,14 @@ namespace EmberInstaller
                 string doneMsg = zh
                     ? "安裝完成！之後直接開啟 Discord 即可。\n\n" +
                       (hasPalette
-                          ? "• 頂部調色盤圖示或輸入 /bg、/wallpaper：在 Discord 內選背景圖、調色盤與框體透明度（首次請點一次 Allow Native Code）。\n"
+                          ? "• 使用者設定 → Ember 設定 → 外觀主題（點「上傳背景」或「調色盤」），或輸入 /bg、/wallpaper：直接在 Discord 內換背景圖、開 2D 全彩調色盤與調整框體透明度（首次請點一次 Allow Native Code）。\n"
                           : "") +
                       "• 使用者設定 → Ember 設定：自由管理或安裝插件。"
                     : "Installation complete! Launch Discord normally.\n\n" +
                       (hasPalette
-                          ? "• Top palette icon or /bg, /wallpaper: pick background images, colors & UI box opacity inside Discord (click Allow Native Code once).\n"
+                          ? "• Use /bg, /wallpaper, or Plugins -> ember-theme to pick background images, open the 2D color picker & adjust UI box opacity inside Discord (click Allow Native Code once).\n"
                           : "") +
-                      "• User Settings -> Sunbird Settings: manage or install plugins.";
+                      "• User Settings -> Sunbird Settings (Ember): manage or install plugins.";
                 MessageBox.Show(this, doneMsg, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
