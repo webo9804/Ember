@@ -309,38 +309,60 @@ static std::string build_theme_css(
 
 struct PickArgs {
     std::string json;
+    HMODULE self_mod = nullptr;
 };
 
+// 增加自身 DLL 模組參考計數，確保執行緒未結束前即使插件重載也不會被卸載閃退喔
+static HMODULE hold_self_module() {
+    HMODULE hmod = nullptr;
+    GetModuleHandleExW(
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+        reinterpret_cast<LPCWSTR>(&hold_self_module),
+        &hmod);
+    return hmod;
+}
+
 static DWORD WINAPI pick_worker(LPVOID param) {
-    PickArgs* pa = static_cast<PickArgs*>(param);
-    std::string opts = pa ? pa->json : "";
-    delete pa;
+    HMODULE self_mod = nullptr;
+    {
+        PickArgs* pa = static_cast<PickArgs*>(param);
+        std::string opts = pa ? pa->json : "";
+        self_mod = pa ? pa->self_mod : nullptr;
+        delete pa;
 
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    Gdiplus::GdiplusStartupInput gdipIn;
-    ULONG_PTR gdipToken = 0;
-    Gdiplus::GdiplusStartup(&gdipToken, &gdipIn, nullptr);
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        Gdiplus::GdiplusStartupInput gdipIn;
+        ULONG_PTR gdipToken = 0;
+        bool gdipOk = (Gdiplus::GdiplusStartup(&gdipToken, &gdipIn, nullptr) == Gdiplus::Ok);
 
-    std::string result = "CANCEL";
-    do {
-        bool is_en = (json_get_str(opts, "lang", "zh") == "en");
-        WCHAR file_buf[4096] = { 0 };
-        OPENFILENAMEW ofn = { 0 };
-        ofn.lStructSize = sizeof(ofn);
-        ofn.hwndOwner = nullptr;
-        ofn.lpstrFile = file_buf;
-        ofn.nMaxFile = (DWORD)(sizeof(file_buf) / sizeof(WCHAR));
-        ofn.lpstrFilter = is_en
-            ? L"Images (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0Theme CSS (*.theme.css;*.css)\0*.theme.css;*.css\0All Files (*.*)\0*.*\0"
-            : L"背景圖片 (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0主題檔 (*.theme.css;*.css)\0*.theme.css;*.css\0所有檔案 (*.*)\0*.*\0";
-        ofn.nFilterIndex = 1;
-        ofn.lpstrTitle = is_en ? L"Ember - Select Background Image or Theme" : L"Ember - 選擇背景圖片或主題檔";
-        ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
+        std::string result = "CANCEL";
+        do {
+            if (g_unloading.load(std::memory_order_acquire)) {
+                result = "CANCEL";
+                break;
+            }
+            bool is_en = (json_get_str(opts, "lang", "zh") == "en");
+            WCHAR file_buf[4096] = { 0 };
+            OPENFILENAMEW ofn = { 0 };
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = nullptr;
+            ofn.lpstrFile = file_buf;
+            ofn.nMaxFile = (DWORD)(sizeof(file_buf) / sizeof(WCHAR));
+            ofn.lpstrFilter = is_en
+                ? L"Images (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0Theme CSS (*.theme.css;*.css)\0*.theme.css;*.css\0All Files (*.*)\0*.*\0"
+                : L"背景圖片 (*.png;*.jpg;*.jpeg;*.bmp)\0*.png;*.jpg;*.jpeg;*.bmp\0主題檔 (*.theme.css;*.css)\0*.theme.css;*.css\0所有檔案 (*.*)\0*.*\0";
+            ofn.nFilterIndex = 1;
+            ofn.lpstrTitle = is_en ? L"Ember - Select Background Image or Theme" : L"Ember - 選擇背景圖片或主題檔";
+            ofn.Flags = OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_EXPLORER;
 
-        if (!GetOpenFileNameW(&ofn)) {
-            result = "CANCEL";
-            break;
-        }
+            if (!GetOpenFileNameW(&ofn)) {
+                result = "CANCEL";
+                break;
+            }
+            if (g_unloading.load(std::memory_order_acquire)) {
+                result = "CANCEL";
+                break;
+            }
 
         std::string home_copy;
         {
@@ -410,78 +432,81 @@ static DWORD WINAPI pick_worker(LPVOID param) {
         bool saved_img = false;
 
         // Decode with GDI+ to validate & optimize oversized images (RAM-aware 1920px cap on <=8.5GB systems)
-        Gdiplus::Bitmap src_bmp(file_buf);
-        if (src_bmp.GetLastStatus() == Gdiplus::Ok && src_bmp.GetWidth() > 0 && src_bmp.GetHeight() > 0) {
-            MEMORYSTATUSEX msx = {};
-            msx.dwLength = sizeof(msx);
-            bool low_ram = (GlobalMemoryStatusEx(&msx) && msx.ullTotalPhys > 0 &&
-                            (double)msx.ullTotalPhys <= 8.5 * 1024.0 * 1024.0 * 1024.0);
-            const UINT MAX_EDGE = low_ram ? 1920 : 2560;
-            const size_t PNG_CAP = low_ram ? (1024 * 1024) : (2 * 1024 * 1024);
-            UINT w = src_bmp.GetWidth();
-            UINT h = src_bmp.GetHeight();
-            Gdiplus::PixelFormat pf = src_bmp.GetPixelFormat();
-            bool has_alpha = ((pf & PixelFormatAlpha) != 0) && (pf != PixelFormat32bppRGB);
-            bool too_big = (w > MAX_EDGE || h > MAX_EDGE);
-            bool heavy_png = (is_png && raw.size() > PNG_CAP && !has_alpha);
+        if (gdipOk) {
+            Gdiplus::Bitmap src_bmp(file_buf);
+            if (src_bmp.GetLastStatus() == Gdiplus::Ok && src_bmp.GetWidth() > 0 && src_bmp.GetHeight() > 0) {
+                MEMORYSTATUSEX msx = {};
+                msx.dwLength = sizeof(msx);
+                bool low_ram = (GlobalMemoryStatusEx(&msx) && msx.ullTotalPhys > 0 &&
+                                (double)msx.ullTotalPhys <= 8.5 * 1024.0 * 1024.0 * 1024.0);
+                const UINT MAX_EDGE = low_ram ? 1920 : 2560;
+                const size_t PNG_CAP = low_ram ? (1024 * 1024) : (2 * 1024 * 1024);
+                UINT w = src_bmp.GetWidth();
+                UINT h = src_bmp.GetHeight();
+                Gdiplus::PixelFormat pf = src_bmp.GetPixelFormat();
+                bool has_alpha = ((pf & PixelFormatAlpha) != 0) && (pf != PixelFormat32bppRGB);
+                bool too_big = (w > MAX_EDGE || h > MAX_EDGE);
+                bool heavy_png = (is_png && raw.size() > PNG_CAP && !has_alpha);
 
-            if ((is_png || is_jpg) && !too_big && !heavy_png) {
-                final_bytes = std::move(raw);
-                saved_img = true;
-            } else {
-                UINT dw = w, dh = h;
-                if (too_big) {
-                    double scale = (double)MAX_EDGE / (double)(w > h ? w : h);
-                    dw = (UINT)(w * scale + 0.5); if (dw < 1) dw = 1;
-                    dh = (UINT)(h * scale + 0.5); if (dh < 1) dh = 1;
-                }
-                Gdiplus::Bitmap dst(dw, dh, has_alpha ? PixelFormat32bppARGB : PixelFormat24bppRGB);
-                if (dst.GetLastStatus() == Gdiplus::Ok) {
-                    Gdiplus::Graphics g(&dst);
-                    g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
-                    g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
-                    g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
-                    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
-                    g.DrawImage(&src_bmp, 0, 0, (INT)dw, (INT)dh);
+                if ((is_png || is_jpg) && !too_big && !heavy_png) {
+                    final_bytes = std::move(raw);
+                    saved_img = true;
+                } else {
+                    UINT dw = w, dh = h;
+                    if (too_big) {
+                        double scale = (double)MAX_EDGE / (double)(w > h ? w : h);
+                        dw = (UINT)(w * scale + 0.5); if (dw < 1) dw = 1;
+                        dh = (UINT)(h * scale + 0.5); if (dh < 1) dh = 1;
+                    }
+                    Gdiplus::Bitmap dst(dw, dh, has_alpha ? PixelFormat32bppARGB : PixelFormat24bppRGB);
+                    if (dst.GetLastStatus() == Gdiplus::Ok) {
+                        Gdiplus::Graphics g(&dst);
+                        g.SetCompositingQuality(Gdiplus::CompositingQualityHighQuality);
+                        g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+                        g.SetSmoothingMode(Gdiplus::SmoothingModeHighQuality);
+                        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
+                        g.DrawImage(&src_bmp, 0, 0, (INT)dw, (INT)dh);
 
-                    CLSID enc;
-                    bool use_jpg = !has_alpha && get_encoder_clsid(L"image/jpeg", &enc);
-                    if (!use_jpg) get_encoder_clsid(L"image/png", &enc);
+                        CLSID enc;
+                        bool use_jpg = !has_alpha && get_encoder_clsid(L"image/jpeg", &enc);
+                        if (!use_jpg) get_encoder_clsid(L"image/png", &enc);
 
-                    IStream* mem_stream = nullptr;
-                    if (CreateStreamOnHGlobal(nullptr, TRUE, &mem_stream) == S_OK && mem_stream) {
-                        Gdiplus::Status st;
-                        if (use_jpg) {
-                            Gdiplus::EncoderParameters ep;
-                            ep.Count = 1;
-                            ep.Parameter[0].Guid = Gdiplus::EncoderQuality;
-                            ep.Parameter[0].Type = Gdiplus::EncoderParameterValueTypeLong;
-                            ep.Parameter[0].NumberOfValues = 1;
-                            ULONG quality = 92;
-                            ep.Parameter[0].Value = &quality;
-                            st = dst.Save(mem_stream, &enc, &ep);
-                            out_ext = ".jpg";
-                        } else {
-                            st = dst.Save(mem_stream, &enc, nullptr);
-                            out_ext = ".png";
-                        }
-                        if (st == Gdiplus::Ok) {
-                            HGLOBAL hg = nullptr;
-                            if (GetHGlobalFromStream(mem_stream, &hg) == S_OK && hg) {
-                                SIZE_T sz = GlobalSize(hg);
-                                void* ptr = GlobalLock(hg);
-                                if (ptr && sz > 0) {
-                                    final_bytes.assign(static_cast<uint8_t*>(ptr), static_cast<uint8_t*>(ptr) + sz);
-                                    saved_img = true;
-                                }
-                                if (ptr) GlobalUnlock(hg);
+                        IStream* mem_stream = nullptr;
+                        if (CreateStreamOnHGlobal(nullptr, TRUE, &mem_stream) == S_OK && mem_stream) {
+                            Gdiplus::Status st;
+                            if (use_jpg) {
+                                Gdiplus::EncoderParameters ep;
+                                ep.Count = 1;
+                                ep.Parameter[0].Guid = Gdiplus::EncoderQuality;
+                                ep.Parameter[0].Type = Gdiplus::EncoderParameterValueTypeLong;
+                                ep.Parameter[0].NumberOfValues = 1;
+                                ULONG quality = 92;
+                                ep.Parameter[0].Value = &quality;
+                                st = dst.Save(mem_stream, &enc, &ep);
+                                out_ext = ".jpg";
+                            } else {
+                                st = dst.Save(mem_stream, &enc, nullptr);
+                                out_ext = ".png";
                             }
+                            if (st == Gdiplus::Ok) {
+                                HGLOBAL hg = nullptr;
+                                if (GetHGlobalFromStream(mem_stream, &hg) == S_OK && hg) {
+                                    SIZE_T sz = GlobalSize(hg);
+                                    void* ptr = GlobalLock(hg);
+                                    if (ptr && sz > 0) {
+                                        final_bytes.assign(static_cast<uint8_t*>(ptr), static_cast<uint8_t*>(ptr) + sz);
+                                        saved_img = true;
+                                    }
+                                    if (ptr) GlobalUnlock(hg);
+                                }
+                            }
+                            mem_stream->Release();
                         }
-                        mem_stream->Release();
                     }
                 }
             }
-        } else if (is_png || is_jpg) {
+        }
+        if (!saved_img && (is_png || is_jpg)) {
             final_bytes = std::move(raw);
             saved_img = true;
         }
@@ -543,16 +568,18 @@ static DWORD WINAPI pick_worker(LPVOID param) {
         }
 
         result = "DONE:EmberWallpaper.theme.css";
-    } while (false);
+        } while (false);
 
-    if (gdipToken) Gdiplus::GdiplusShutdown(gdipToken);
-    CoUninitialize();
+        if (gdipToken) Gdiplus::GdiplusShutdown(gdipToken);
+        CoUninitialize();
 
-    {
-        std::lock_guard<std::mutex> lk(g_mu);
-        g_status = result;
+        if (!g_unloading.load(std::memory_order_acquire)) {
+            std::lock_guard<std::mutex> lk(g_mu);
+            g_status = result;
+        }
+        g_picking.store(false, std::memory_order_release);
     }
-    g_picking.store(false, std::memory_order_release);
+    if (self_mod) FreeLibraryAndExitThread(self_mod, 0);
     return 0;
 }
 
@@ -718,6 +745,18 @@ struct ColorPickerState {
         syncing_edit = true;
         SetWindowTextW(hex_edit, wbuf);
         syncing_edit = false;
+    }
+
+    // 按 Enter 或點擊「套用」時補解析 3 碼（如 #f90）或 6 碼色碼，不會漏掉開拓者打好的字喔！
+    void commit_edit_text() {
+        if (!hex_edit) return;
+        WCHAR wbuf[32] = {};
+        GetWindowTextW(hex_edit, wbuf, 31);
+        std::string u8 = wide_to_utf8(wbuf);
+        uint8_t r = 0, g = 0, b = 0;
+        if (parse_hex_rgb(u8, r, g, b)) {
+            rgb_to_hsv(r, g, b, h, s, v);
+        }
     }
 
     void update_from_spectrum(int mx, int my) {
@@ -987,6 +1026,7 @@ static LRESULT CALLBACK color_picker_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPA
                 SetCapture(hwnd);
                 st->update_from_valbar(y);
             } else if (pt_in_rect(st->rect_apply(), x, y)) {
+                st->commit_edit_text();
                 st->accepted = true;
                 DestroyWindow(hwnd);
             } else if (pt_in_rect(st->rect_cancel(), x, y)) {
@@ -1046,6 +1086,7 @@ static LRESULT CALLBACK color_picker_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPA
                     return 0;
                 }
                 if (wp == VK_RETURN) {
+                    st->commit_edit_text();
                     st->accepted = true;
                     DestroyWindow(hwnd);
                     return 0;
@@ -1081,117 +1122,135 @@ static LRESULT CALLBACK color_picker_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPA
 }
 
 static DWORD WINAPI color_picker_worker(LPVOID param) {
-    PickArgs* pa = static_cast<PickArgs*>(param);
-    std::string opts = pa ? pa->json : "";
-    delete pa;
+    HMODULE self_mod = nullptr;
+    {
+        PickArgs* pa = static_cast<PickArgs*>(param);
+        std::string opts = pa ? pa->json : "";
+        self_mod = pa ? pa->self_mod : nullptr;
+        delete pa;
 
-    Gdiplus::GdiplusStartupInput gdipIn;
-    ULONG_PTR gdipToken = 0;
-    bool gdipOk = (Gdiplus::GdiplusStartup(&gdipToken, &gdipIn, nullptr) == Gdiplus::Ok);
+        Gdiplus::GdiplusStartupInput gdipIn;
+        ULONG_PTR gdipToken = 0;
+        bool gdipOk = (Gdiplus::GdiplusStartup(&gdipToken, &gdipIn, nullptr) == Gdiplus::Ok);
 
-    std::string result = "CANCEL";
-    do {
-        if (!gdipOk || g_unloading.load(std::memory_order_acquire)) {
-            result = gdipOk ? "CANCEL" : "ERR:GdiplusStartup failed";
-            break;
-        }
-        ColorPickerState st;
-        st.is_en = (json_get_str(opts, "lang", "zh") == "en");
-        std::string init_hex = sanitize_hex(json_get_str(opts, "hex", "#f97316"));
-        uint8_t ir = 249, ig = 115, ib = 22;
-        if (parse_hex_rgb(init_hex, ir, ig, ib)) {
-            rgb_to_hsv(ir, ig, ib, st.h, st.s, st.v);
-        }
-
-        // 取得本 DLL 模組代號並註冊視窗類別
-        HMODULE hmod = nullptr;
-        GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-            reinterpret_cast<LPCWSTR>(&color_picker_wndproc), &hmod);
-        const WCHAR* cls_name = L"EmberColorPicker2DWnd";
-        WNDCLASSEXW wc = {};
-        wc.cbSize = sizeof(wc);
-        wc.style = CS_HREDRAW | CS_VREDRAW;
-        wc.lpfnWndProc = color_picker_wndproc;
-        wc.hInstance = hmod;
-        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); // IDC_ARROW (Unicode)
-        wc.lpszClassName = cls_name;
-        RegisterClassExW(&wc);
-
-        // 偵測目前螢幕 DPI（支援 100%~200% 縮放）
-        POINT cur_pt = {};
-        GetCursorPos(&cur_pt);
-        HMONITOR hmon = MonitorFromPoint(cur_pt, MONITOR_DEFAULTTONEAREST);
-        MONITORINFO mi = { sizeof(mi) };
-        GetMonitorInfoW(hmon, &mi);
-        HDC screen_dc = GetDC(nullptr);
-        if (screen_dc) {
-            int log_dpi = GetDeviceCaps(screen_dc, LOGPIXELSX);
-            if (log_dpi >= 96 && log_dpi <= 384) st.dpi = log_dpi;
-            ReleaseDC(nullptr, screen_dc);
-        }
-
-        DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-        DWORD ex_style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
-        RECT wr = { 0, 0, st.sc(424), st.sc(386) };
-        AdjustWindowRectEx(&wr, style, FALSE, ex_style);
-        int ww = wr.right - wr.left;
-        int wh = wr.bottom - wr.top;
-        int wx = (mi.rcWork.left + mi.rcWork.right - ww) / 2;
-        int wy = (mi.rcWork.top + mi.rcWork.bottom - wh) / 2;
-
-        const WCHAR* wnd_title = st.is_en ? L"Ember - Edit Colors" : L"Ember - \u7DE8\u8F2F\u8272\u5F69";
-        HWND hwnd = CreateWindowExW(
-            ex_style, cls_name, wnd_title, style,
-            wx, wy, ww, wh, nullptr, nullptr, hmod, &st);
-        if (!hwnd) {
-            result = "ERR:CreateWindowExW failed";
-            break;
-        }
-        if (g_unloading.load(std::memory_order_acquire)) {
-            DestroyWindow(hwnd);
-            result = "CANCEL";
-            break;
-        }
-        g_color_hwnd.store(hwnd, std::memory_order_release);
-        ShowWindow(hwnd, SW_SHOW);
-        SetForegroundWindow(hwnd);
-        UpdateWindow(hwnd);
-
-        MSG msg = {};
-        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-            if (g_unloading.load(std::memory_order_acquire)) {
-                DestroyWindow(hwnd);
+        std::string result = "CANCEL";
+        do {
+            if (!gdipOk || g_unloading.load(std::memory_order_acquire)) {
+                result = gdipOk ? "CANCEL" : "ERR:GdiplusStartup failed";
                 break;
             }
-            // 在色碼輸入框按 Enter / Esc 也能直接套用或取消喔！
-            if (msg.message == WM_KEYDOWN && (msg.wParam == VK_RETURN || msg.wParam == VK_ESCAPE)) {
-                SendMessageW(hwnd, WM_KEYDOWN, msg.wParam, msg.lParam);
-                continue;
+            ColorPickerState st;
+            st.is_en = (json_get_str(opts, "lang", "zh") == "en");
+            std::string init_hex = sanitize_hex(json_get_str(opts, "hex", "#f97316"));
+            uint8_t ir = 249, ig = 115, ib = 22;
+            if (parse_hex_rgb(init_hex, ir, ig, ib)) {
+                rgb_to_hsv(ir, ig, ib, st.h, st.s, st.v);
             }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+
+            // 取得本 DLL 模組代號並註冊視窗類別
+            HMODULE hmod = nullptr;
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(&color_picker_wndproc), &hmod);
+            const WCHAR* cls_name = L"EmberColorPicker2DWnd";
+            WNDCLASSEXW wc = {};
+            wc.cbSize = sizeof(wc);
+            wc.style = CS_HREDRAW | CS_VREDRAW;
+            wc.lpfnWndProc = color_picker_wndproc;
+            wc.hInstance = hmod;
+            wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)); // IDC_ARROW (Unicode)
+            wc.lpszClassName = cls_name;
+            RegisterClassExW(&wc);
+
+            // 偵測滑鼠所在螢幕的實際 DPI（多螢幕混用不同縮放也能精準對齊喔！）
+            POINT cur_pt = {};
+            GetCursorPos(&cur_pt);
+            HMONITOR hmon = MonitorFromPoint(cur_pt, MONITOR_DEFAULTTONEAREST);
+            MONITORINFO mi = { sizeof(mi) };
+            GetMonitorInfoW(hmon, &mi);
+            bool got_mon_dpi = false;
+            HMODULE shcore = LoadLibraryW(L"shcore.dll");
+            if (shcore) {
+                typedef HRESULT(WINAPI* GetDpiForMonitorFn)(HMONITOR, int, UINT*, UINT*);
+                auto fn = reinterpret_cast<GetDpiForMonitorFn>(GetProcAddress(shcore, "GetDpiForMonitor"));
+                UINT dx = 0, dy = 0;
+                if (fn && SUCCEEDED(fn(hmon, 0, &dx, &dy)) && dx >= 96 && dx <= 384) {
+                    st.dpi = (int)dx;
+                    got_mon_dpi = true;
+                }
+                FreeLibrary(shcore);
+            }
+            if (!got_mon_dpi) {
+                HDC screen_dc = GetDC(nullptr);
+                if (screen_dc) {
+                    int log_dpi = GetDeviceCaps(screen_dc, LOGPIXELSX);
+                    if (log_dpi >= 96 && log_dpi <= 384) st.dpi = log_dpi;
+                    ReleaseDC(nullptr, screen_dc);
+                }
+            }
+
+            DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+            DWORD ex_style = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+            RECT wr = { 0, 0, st.sc(424), st.sc(386) };
+            AdjustWindowRectEx(&wr, style, FALSE, ex_style);
+            int ww = wr.right - wr.left;
+            int wh = wr.bottom - wr.top;
+            int wx = (mi.rcWork.left + mi.rcWork.right - ww) / 2;
+            int wy = (mi.rcWork.top + mi.rcWork.bottom - wh) / 2;
+
+            const WCHAR* wnd_title = st.is_en ? L"Ember - Edit Colors" : L"Ember - \u7DE8\u8F2F\u8272\u5F69";
+            HWND hwnd = CreateWindowExW(
+                ex_style, cls_name, wnd_title, style,
+                wx, wy, ww, wh, nullptr, nullptr, hmod, &st);
+            if (!hwnd) {
+                result = "ERR:CreateWindowExW failed";
+                break;
+            }
+            if (g_unloading.load(std::memory_order_acquire)) {
+                DestroyWindow(hwnd);
+                result = "CANCEL";
+                break;
+            }
+            g_color_hwnd.store(hwnd, std::memory_order_release);
+            ShowWindow(hwnd, SW_SHOW);
+            SetForegroundWindow(hwnd);
+            UpdateWindow(hwnd);
+
+            MSG msg = {};
+            while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                if (g_unloading.load(std::memory_order_acquire)) {
+                    DestroyWindow(hwnd);
+                    break;
+                }
+                // 在色碼輸入框按 Enter / Esc 也能直接套用或取消喔！
+                if (msg.message == WM_KEYDOWN && (msg.wParam == VK_RETURN || msg.wParam == VK_ESCAPE)) {
+                    SendMessageW(hwnd, WM_KEYDOWN, msg.wParam, msg.lParam);
+                    continue;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            if (st.accepted) {
+                uint8_t fr, fg, fb;
+                hsv_to_rgb(st.h, st.s, st.v, fr, fg, fb);
+                result = "DONE:" + format_hex(fr, fg, fb);
+            } else {
+                result = "CANCEL";
+            }
+        } while (false);
+
+        g_color_hwnd.store(nullptr, std::memory_order_release);
+        if (gdipToken) Gdiplus::GdiplusShutdown(gdipToken);
+
+        {
+            std::lock_guard<std::mutex> lk(g_color_mu);
+            g_color_status = result;
+            g_color_dirty = false;
         }
-
-        // Unregister on exit? Leave registered for DLL lifetime so rapid re-open never races.
-        if (st.accepted) {
-            uint8_t fr, fg, fb;
-            hsv_to_rgb(st.h, st.s, st.v, fr, fg, fb);
-            result = "DONE:" + format_hex(fr, fg, fb);
-        } else {
-            result = "CANCEL";
-        }
-    } while (false);
-
-    g_color_hwnd.store(nullptr, std::memory_order_release);
-    if (gdipToken) Gdiplus::GdiplusShutdown(gdipToken);
-
-    {
-        std::lock_guard<std::mutex> lk(g_color_mu);
-        g_color_status = result;
-        g_color_dirty = false;
+        g_color_picking.store(false, std::memory_order_release);
     }
-    g_color_picking.store(false, std::memory_order_release);
+    if (self_mod) FreeLibraryAndExitThread(self_mod, 0);
     return 0;
 }
 
@@ -1247,8 +1306,10 @@ __declspec(dllexport) void start_pick_wallpaper(const uint8_t* arg, size_t len, 
     }
     auto* pa = new PickArgs();
     if (arg && len > 0) pa->json.assign(reinterpret_cast<const char*>(arg), len);
+    pa->self_mod = hold_self_module();
     HANDLE th = CreateThread(nullptr, 0, pick_worker, pa, 0, nullptr);
     if (!th) {
+        if (pa->self_mod) FreeLibrary(pa->self_mod);
         delete pa;
         g_picking.store(false, std::memory_order_release);
         const char* err = "ERR:CreateThread failed";
@@ -1296,8 +1357,10 @@ __declspec(dllexport) void start_pick_color(const uint8_t* arg, size_t len, Sunb
     if (prev_th) CloseHandle(prev_th);
     auto* pa = new PickArgs();
     if (arg && len > 0) pa->json.assign(reinterpret_cast<const char*>(arg), len);
+    pa->self_mod = hold_self_module();
     HANDLE th = CreateThread(nullptr, 0, color_picker_worker, pa, 0, nullptr);
     if (!th) {
+        if (pa->self_mod) FreeLibrary(pa->self_mod);
         delete pa;
         g_color_picking.store(false, std::memory_order_release);
         const char* err = "ERR:CreateThread failed";
