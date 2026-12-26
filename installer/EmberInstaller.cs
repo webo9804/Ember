@@ -3644,7 +3644,9 @@ namespace EmberInstaller
                 // Themes tab
                 new KeyValuePair<string, string>("One theme shows at a time. Turning it off brings back Discord's colors.", "同時僅套用一個主題，關閉開關即可恢復原版配色。"),
                 new KeyValuePair<string, string>("Open Themes Folder", "開啟主題資料夾"),
-                new KeyValuePair<string, string>("Import a .theme.css file or link, or put one in the themes folder.", "可匯入 .theme.css 主題檔；要上傳本機背景圖片請點頂部調色盤、輸入 /wallpaper，或在 Ember 安裝器直接上傳。"),
+                new KeyValuePair<string, string>("Auto-update themes", "自動更新主題"),
+                new KeyValuePair<string, string>("Check HTTPS links when Discord starts. Locally edited themes stay unchanged.", "啟動 Discord 時自動檢查 HTTPS 主題連結，本機修改過的主題不會被覆蓋。"),
+                new KeyValuePair<string, string>("Import a .theme.css file or link, or put one in the themes folder.", "點上方「上傳背景 / 調色盤」即可直接上傳本機圖片或調色；亦可匯入 .theme.css 主題檔。"),
                 new KeyValuePair<string, string>("Icon packs", "圖示包"),
                 new KeyValuePair<string, string>("Import an icon pack from a link or a file, or put one in the icon-packs folder.", "可從連結或檔案匯入圖示包，或直接放入 icon-packs 資料夾。"),
 
@@ -3654,9 +3656,11 @@ namespace EmberInstaller
                 new KeyValuePair<string, string>("Add Repository", "新增插件來源"),
                 new KeyValuePair<string, string>("Remove Repository", "移除來源"),
                 new KeyValuePair<string, string>("Refresh", "重新整理"),
-                new KeyValuePair<string, string>("Hide Installed", "隱藏已安裝"),
                 new KeyValuePair<string, string>("Fetching catalog...", "正在載入插件清單…"),
+                new KeyValuePair<string, string>("Loading official plugins from assets.sunbird.tools.", "正在從官方伺服器載入插件清單…"),
                 new KeyValuePair<string, string>("Could not reach catalog", "無法連線至插件商店"),
+                new KeyValuePair<string, string>("Retry", "重試"),
+                new KeyValuePair<string, string>("Choose Image", "選擇圖片"),
                 new KeyValuePair<string, string>("Plugin Repositories", "第三方插件來源"),
                 new KeyValuePair<string, string>("Sunbird does not review plugins from these. Install only from people you trust.", "Ember 不會審核第三方來源的插件，請僅從信任的來源安裝。"),
 
@@ -3736,7 +3740,8 @@ namespace EmberInstaller
             var wantedRvas = new HashSet<uint>();
             string[] extraKeys = new[]
             {
-                "Reinstall", "Delete", "Themes", "Sunbird", "Developer", "Plugins", "Plugin Catalog", "Settings", "Run"
+                "Reinstall", "Delete", "Themes", "Sunbird", "Developer", "Plugins", "Plugin Catalog", "Settings", "Run",
+                "Show Installed", "Hide Installed", "sunbird-theme-import-url"
             };
             foreach (string k in extraKeys)
             {
@@ -4077,6 +4082,60 @@ namespace EmberInstaller
                 }
             }
 
+            // 3c. 一併中文化插件商店的 Show Installed / Hide Installed 共用長度 cmov 配對，兩者皆為 15 bytes 避免切換時截字喔
+            {
+                var zShowInst = addStr("顯示已安裝"); // 15 bytes
+                var zHideInst = addStr("隱藏已安裝"); // 15 bytes
+                var patchedHideRvas = new HashSet<uint>();
+                foreach (uint sr in findRvas("Show Installed"))
+                {
+                    if (!leaMap.ContainsKey(sr)) continue;
+                    foreach (uint slr in leaMap[sr])
+                    {
+                        int sf = (int)(textPtr + (slr - textVa));
+                        int hf = sf + 7;
+                        if (hf + 7 <= textMax &&
+                            (work[hf] == 0x48 || work[hf] == 0x4C) && work[hf + 1] == 0x8D && (work[hf + 2] & 0xC7) == 0x05)
+                        {
+                            int hDisp = BitConverter.ToInt32(work, hf + 3);
+                            long hTgt = (long)(slr + 14) + hDisp;
+                            if (hTgt >= rdataVa && hTgt + 14 <= (long)rdataVa + rdataSize &&
+                                MatchesAsciiAt(work, (int)(rdataPtr + (uint)(hTgt - rdataVa)), "Hide Installed"))
+                            {
+                                // 搜尋後方 +144B 內共用的 `mov qword [rsp+0x28], 14` 長度立即值（中間穿插 alloc_or_oom 呼叫）
+                                int lenPos = -1;
+                                int scanLim = Math.Min(textMax - 9, hf + 0xA0);
+                                for (int k = hf + 7; k < scanLim; k++)
+                                {
+                                    if (work[k] == 0x48 && work[k + 1] == 0xC7 && work[k + 2] == 0x44 && work[k + 3] == 0x24 &&
+                                        BitConverter.ToInt32(work, k + 5) == 14)
+                                    {
+                                        lenPos = k + 5;
+                                        break;
+                                    }
+                                }
+                                if (lenPos > 0 && zShowInst.Value == zHideInst.Value)
+                                {
+                                    Array.Copy(BitConverter.GetBytes((int)((long)zShowInst.Key - (long)(slr + 7))), 0, work, sf + 3, 4);
+                                    Array.Copy(BitConverter.GetBytes((int)((long)zHideInst.Key - (long)(slr + 14))), 0, work, hf + 3, 4);
+                                    Array.Copy(BitConverter.GetBytes(zHideInst.Value), 0, work, lenPos, 4);
+                                    patchedHideRvas.Add(slr + 7);
+                                    sites += 2;
+                                }
+                            }
+                        }
+                    }
+                }
+                foreach (uint hr in findRvas("Hide Installed"))
+                {
+                    if (!leaMap.ContainsKey(hr)) continue;
+                    foreach (uint hlr in leaMap[hr])
+                    {
+                        if (!patchedHideRvas.Contains(hlr)) patchLeaAt(hlr, 14, "隱藏已安裝");
+                    }
+                }
+            }
+
             // 4. Patch unique UI strings across Settings sidebar, Hero, General, Plugins, Themes, Catalog, Updater
             foreach (var kv in uiMap)
             {
@@ -4134,6 +4193,7 @@ namespace EmberInstaller
             }
 
             byte[] trampCode = null;
+            uint emberxVaPlanned = 0;
             if (cardTextTarget != 0 && catalogCardCallRva != 0 && pluginsCardCallRva != 0 &&
                 VerifyCardTextAbi(work, textVa, textPtr, textSize, cardTextTarget, catalogCardCallRva, pluginsCardCallRva))
             {
@@ -4302,8 +4362,13 @@ namespace EmberInstaller
                     }
                 }
 
+                // 在計算 `.emberx` 虛擬位址之前先把外觀主題頁快捷按鈕字串放進 `.ember`，確保兩者頁邊界完全一致喔
+                var emberThemeBtnId = addStr("ember-theme-open");
+                var emberThemeBtnLabel = addStr("上傳背景 / 調色盤");
+
                 // Compute `.emberx` VA right after `.ember`
                 uint emberxVa = AlignUpU32(emberVa + (uint)pool.Count, secAlign);
+                emberxVaPlanned = emberxVa;
 
                 // Assemble O(1) length-bucketed PIC x86-64 trampoline for
                 // card_text(sret=rcx, b=rdx, name=r8/r9, desc=[rsp+0x28]/[rsp+0x30])
@@ -4388,6 +4453,489 @@ namespace EmberInstaller
                 Array.Copy(BitConverter.GetBytes(catRel), 0, work, catCallOff + 1, 4);
                 Array.Copy(BitConverter.GetBytes(plgRel), 0, work, plgCallOff + 1, 4);
                 sites += count;
+
+                // 6. 讓插件管理與插件商店搜尋框同時支援「繁體中文＋英文」關鍵字搜尋！
+                //    精準定位 catalog::item_card 與 plugins::next_matching_card 共用的 matches_query(name, desc, query) -> bool
+                uint matchesQueryTarget = 0;
+                uint catSearchCallRva = 0;
+                uint plgSearchCallRva = 0;
+                {
+                    Func<uint, uint, Dictionary<uint, List<uint>>> scanSearchCalls = delegate(uint vaStart, uint vaEnd)
+                    {
+                        var m = new Dictionary<uint, List<uint>>();
+                        uint lo = Math.Max(textVa, vaStart);
+                        uint hi = Math.Min(textVa + textSize - 7, vaEnd);
+                        for (uint va = lo; va < hi; va++)
+                        {
+                            int f = (int)(textPtr + (va - textVa));
+                            if (work[f] != 0xE8) continue;
+                            // 驗證呼叫後緊接 `84 C0` (`test al, al`) 且前方 32 bytes 內有 `0F 7F 44 24 20` (`movdqu [rsp+0x20], xmm0`)
+                            if (work[f + 5] != 0x84 || work[f + 6] != 0xC0) continue;
+                            bool hasStackQuery = false;
+                            int lookBack = Math.Max((int)textPtr, f - 32);
+                            for (int p = lookBack; p <= f - 5; p++)
+                            {
+                                if (work[p] == 0x0F && work[p + 1] == 0x7F && work[p + 2] == 0x44 &&
+                                    work[p + 3] == 0x24 && work[p + 4] == 0x20)
+                                {
+                                    hasStackQuery = true;
+                                    break;
+                                }
+                            }
+                            if (!hasStackQuery) continue;
+                            int rel = BitConverter.ToInt32(work, f + 1);
+                            long dst = (long)(va + 5) + rel;
+                            if (dst < textVa || dst >= (long)textVa + textSize) continue;
+                            uint d = (uint)dst;
+                            List<uint> list;
+                            if (!m.TryGetValue(d, out list)) { list = new List<uint>(1); m[d] = list; }
+                            list.Add(va);
+                        }
+                        return m;
+                    };
+
+                    var sCat = scanSearchCalls(catalogCardCallRva > 0xC00 ? catalogCardCallRva - 0xC00 : textVa, catalogCardCallRva);
+                    var sPlg = scanSearchCalls(pluginsCardCallRva > 0x600 ? pluginsCardCallRva - 0x600 : textVa, pluginsCardCallRva);
+                    foreach (var kv in sCat)
+                    {
+                        if (kv.Value.Count == 1 && sPlg.ContainsKey(kv.Key) && sPlg[kv.Key].Count == 1)
+                        {
+                            matchesQueryTarget = kv.Key;
+                            catSearchCallRva = kv.Value[0];
+                            plgSearchCallRva = sPlg[kv.Key][0];
+                            break;
+                        }
+                    }
+                }
+
+                if (matchesQueryTarget != 0 && catSearchCallRva != 0 && plgSearchCallRva != 0)
+                {
+                    while ((code.Count & 15) != 0) code.Add(0xCC);
+                    uint searchTrampVa = emberxVa + (uint)code.Count;
+
+                    // matches_query_zh(rcx=name_ptr, rdx=name_len, r8=desc_ptr, r9=desc_len, [rsp+0x28]=query_ptr, [rsp+0x30]=query_len) -> al
+                    // 6 pushes (48B) + sub rsp, 0x38 (56B) => rsp 16-byte aligned; entry [rsp+0x28]/[rsp+0x30] at [rsp+0x90]/[rsp+0x98]
+                    code.AddRange(new byte[] { 0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56 }); // push rbx,rsi,rdi,r12,r13,r14
+                    code.AddRange(new byte[] { 0x48, 0x83, 0xEC, 0x38 });                               // sub rsp, 0x38
+                    code.AddRange(new byte[] { 0x49, 0x89, 0xCC });                                     // mov r12, rcx (name_ptr)
+                    code.AddRange(new byte[] { 0x49, 0x89, 0xD5 });                                     // mov r13, rdx (name_len)
+                    code.AddRange(new byte[] { 0x4C, 0x8B, 0xB4, 0x24, 0x90, 0x00, 0x00, 0x00 });       // mov r14, [rsp+0x90] (query_ptr)
+                    code.AddRange(new byte[] { 0x48, 0x8B, 0x9C, 0x24, 0x98, 0x00, 0x00, 0x00 });       // mov rbx, [rsp+0x98] (query_len)
+
+                    // 1) 先用原本的英文名稱與英文描述比對，英文關鍵字（如 nitro / translate）照常命中
+                    code.AddRange(new byte[] { 0x4C, 0x89, 0x74, 0x24, 0x20 });                         // mov [rsp+0x20], r14
+                    code.AddRange(new byte[] { 0x48, 0x89, 0x5C, 0x24, 0x28 });                         // mov [rsp+0x28], rbx
+                    int sqCall1Pos = code.Count + 1;
+                    code.AddRange(new byte[] { 0xE8, 0, 0, 0, 0 });                                     // call matches_query
+                    int sqCall1Rel = (int)((long)matchesQueryTarget - (long)(emberxVa + (uint)code.Count));
+                    byte[] sq1B = BitConverter.GetBytes(sqCall1Rel);
+                    for (int i = 0; i < 4; i++) code[sqCall1Pos + i] = sq1B[i];
+
+                    code.AddRange(new byte[] { 0x84, 0xC0 });                                           // test al, al
+                    int jnzDonePos = code.Count + 2;
+                    code.AddRange(new byte[] { 0x0F, 0x85, 0, 0, 0, 0 });                               // jnz .ret_done
+
+                    // 2) 若英文沒中，從 .ember 99 插件繁中表查出中文標題與中文簡介再比對一次喔！
+                    code.AddRange(new byte[] { 0x49, 0x83, 0xFD, 0x20 });                               // cmp r13, 32
+                    int jaeZeroPos = code.Count + 2;
+                    code.AddRange(new byte[] { 0x0F, 0x83, 0, 0, 0, 0 });                               // jae .ret_zero
+
+                    int sqLeaPos = code.Count + 3;
+                    code.AddRange(new byte[] { 0x4C, 0x8D, 0x15, 0, 0, 0, 0 });                         // lea r10, [rip + tableRva]
+                    int sqTableDisp = (int)((long)tableRva - (long)(emberxVa + (uint)code.Count));
+                    byte[] sqTdB = BitConverter.GetBytes(sqTableDisp);
+                    for (int i = 0; i < 4; i++) code[sqLeaPos + i] = sqTdB[i];
+
+                    code.AddRange(new byte[] { 0x43, 0x0F, 0xB7, 0x44, 0xAA, 0x02 });                   // movzx eax, word [r10 + r13*4 + 2]
+                    code.AddRange(new byte[] { 0x85, 0xC0 });                                           // test eax, eax
+                    int jzZeroPos = code.Count + 2;
+                    code.AddRange(new byte[] { 0x0F, 0x84, 0, 0, 0, 0 });                               // jz .ret_zero
+
+                    code.AddRange(new byte[] { 0x47, 0x0F, 0xB7, 0x1C, 0xAA });                         // movzx r11d, word [r10 + r13*4]
+                    code.AddRange(new byte[] { 0x4F, 0x8D, 0x1C, 0x9B });                               // lea r11, [r11 + r11*4]
+                    code.AddRange(new byte[] { 0x4F, 0x8D, 0x9C, 0x9A, 0x80, 0, 0, 0 });                // lea r11, [r10 + r11*4 + 128]
+
+                    int sqLblLoop = code.Count;
+                    code.AddRange(new byte[] { 0x41, 0x8B, 0x3B });                                     // mov edi, [r11]
+                    code.AddRange(new byte[] { 0x4C, 0x01, 0xD7 });                                     // add rdi, r10
+                    code.AddRange(new byte[] { 0x4C, 0x89, 0xEE });                                     // mov rsi, r13
+
+                    int sqLblCmp = code.Count;
+                    code.AddRange(new byte[] { 0x48, 0xFF, 0xCE });                                     // dec rsi
+                    code.AddRange(new byte[] { 0x41, 0x8A, 0x0C, 0x34 });                               // mov cl, [r12 + rsi]
+                    code.AddRange(new byte[] { 0x3A, 0x0C, 0x37 });                                     // cmp cl, [rdi + rsi]
+                    int sqJneNextPatch = code.Count + 1;
+                    code.AddRange(new byte[] { 0x75, 0x00 });                                           // jne .next
+                    code.AddRange(new byte[] { 0x48, 0x85, 0xF6 });                                     // test rsi, rsi
+                    int sqJnzCmpRel = sqLblCmp - (code.Count + 2);
+                    code.AddRange(new byte[] { 0x75, (byte)(sbyte)sqJnzCmpRel });                       // jnz .cmp
+
+                    // 找到對應繁中標題與簡介，直接重用原函式做完整 UTF-8 / 大小寫無關搜尋！
+                    code.AddRange(new byte[] { 0x41, 0x8B, 0x4B, 0x04 });                               // mov ecx, [r11 + 4]
+                    code.AddRange(new byte[] { 0x4C, 0x01, 0xD1 });                                     // add rcx, r10
+                    code.AddRange(new byte[] { 0x41, 0x8B, 0x53, 0x08 });                               // mov edx, [r11 + 8]
+                    code.AddRange(new byte[] { 0x45, 0x8B, 0x43, 0x0C });                               // mov r8d, [r11 + 12]
+                    code.AddRange(new byte[] { 0x4D, 0x01, 0xD0 });                                     // add r8, r10
+                    code.AddRange(new byte[] { 0x45, 0x8B, 0x4B, 0x10 });                               // mov r9d, [r11 + 16]
+                    code.AddRange(new byte[] { 0x4C, 0x89, 0x74, 0x24, 0x20 });                         // mov [rsp+0x20], r14
+                    code.AddRange(new byte[] { 0x48, 0x89, 0x5C, 0x24, 0x28 });                         // mov [rsp+0x28], rbx
+                    int sqCall2Pos = code.Count + 1;
+                    code.AddRange(new byte[] { 0xE8, 0, 0, 0, 0 });                                     // call matches_query
+                    int sqCall2Rel = (int)((long)matchesQueryTarget - (long)(emberxVa + (uint)code.Count));
+                    byte[] sq2B = BitConverter.GetBytes(sqCall2Rel);
+                    for (int i = 0; i < 4; i++) code[sqCall2Pos + i] = sq2B[i];
+                    int jmpDonePatch = code.Count + 1;
+                    code.AddRange(new byte[] { 0xEB, 0x00 });                                           // jmp .ret_done
+
+                    int sqLblNext = code.Count;
+                    code[sqJneNextPatch] = (byte)(sbyte)(sqLblNext - (sqJneNextPatch + 1));
+                    code.AddRange(new byte[] { 0x49, 0x83, 0xC3, 0x14 });                               // add r11, 20
+                    code.AddRange(new byte[] { 0xFF, 0xC8 });                                           // dec eax
+                    int sqJnzLoopRel = sqLblLoop - (code.Count + 2);
+                    code.AddRange(new byte[] { 0x75, (byte)(sbyte)sqJnzLoopRel });                      // jnz .loop
+
+                    int sqLblZero = code.Count;
+                    byte[] jaeB = BitConverter.GetBytes(sqLblZero - (jaeZeroPos + 4));
+                    byte[] jzB = BitConverter.GetBytes(sqLblZero - (jzZeroPos + 4));
+                    for (int i = 0; i < 4; i++) { code[jaeZeroPos + i] = jaeB[i]; code[jzZeroPos + i] = jzB[i]; }
+                    code.AddRange(new byte[] { 0x31, 0xC0 });                                           // xor eax, eax
+
+                    int sqLblDone = code.Count;
+                    byte[] jnzDoneB = BitConverter.GetBytes(sqLblDone - (jnzDonePos + 4));
+                    for (int i = 0; i < 4; i++) code[jnzDonePos + i] = jnzDoneB[i];
+                    code[jmpDonePatch] = (byte)(sbyte)(sqLblDone - (jmpDonePatch + 1));
+                    code.AddRange(new byte[] { 0x48, 0x83, 0xC4, 0x38 });                               // add rsp, 0x38
+                    code.AddRange(new byte[] { 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5B, 0xC3 }); // pop r14..rbx; ret
+
+                    trampCode = code.ToArray();
+
+                    int catSrOff = (int)(textPtr + (catSearchCallRva - textVa));
+                    int plgSrOff = (int)(textPtr + (plgSearchCallRva - textVa));
+                    int catSrRel = (int)((long)searchTrampVa - (long)(catSearchCallRva + 5));
+                    int plgSrRel = (int)((long)searchTrampVa - (long)(plgSearchCallRva + 5));
+                    Array.Copy(BitConverter.GetBytes(catSrRel), 0, work, catSrOff + 1, 4);
+                    Array.Copy(BitConverter.GetBytes(plgSrRel), 0, work, plgSrOff + 1, 4);
+                    sites += 2;
+                }
+
+                // 7. 直接在「Ember 設定 → 外觀主題」頂部工具列加上醒目的「上傳背景 / 調色盤」原生按鈕！
+                //    點擊後會呼叫底層原生 SettingsAction::OpenPlugin("ember-theme")，立刻跳出背景上傳＋2D 調色盤＋RGB 浮動面板設定視窗喔
+                {
+                    uint themesImportUrlLea = 0;
+                    foreach (uint r in findRvas("sunbird-theme-import-url"))
+                    {
+                        if (leaMap.ContainsKey(r) && leaMap[r].Count == 1) { themesImportUrlLea = leaMap[r][0]; break; }
+                    }
+
+                    uint themesImportUrlCallRva = 0, iconButtonTarget = 0;
+                    uint allocActionSlotTarget = 0, actionButtonTarget = 0, actionVtableRva = 0;
+                    uint gpuiAllocOff = 0, gpuiDivChildBtnOff = 0, rustAllocTarget = 0;
+
+                    if (themesImportUrlLea != 0 && anchorReloadAll != 0)
+                    {
+                        // (a) 定位 Themes 頂部工具列第一個 icon_button 呼叫點（緊接 cmp dword [rbp+disp], 1; jne）與前方的 256B row_div
+                        int tLeaOff = (int)(textPtr + (themesImportUrlLea - textVa));
+                        bool hasRowDiv = false;
+                        int divScanLo = Math.Max(textMin, tLeaOff - 0x80);
+                        for (int k = divScanLo; k <= tLeaOff - 12; k++)
+                        {
+                            if (work[k] == 0x48 && work[k + 1] == 0x8D && work[k + 2] == 0x9D) // lea rbx, [rbp+disp32]
+                            {
+                                for (int m = k + 7; m <= Math.Min(tLeaOff - 6, k + 24); m++)
+                                {
+                                    if (work[m] == 0x41 && work[m + 1] == 0xB8 &&
+                                        work[m + 2] == 0x00 && work[m + 3] == 0x01 && work[m + 4] == 0x00 && work[m + 5] == 0x00)
+                                    {
+                                        hasRowDiv = true;
+                                        break;
+                                    }
+                                }
+                                if (hasRowDiv) break;
+                            }
+                        }
+                        if (hasRowDiv)
+                        {
+                            int tScanHi = Math.Min(textMax - 14, tLeaOff + 0x200);
+                            for (int k = tLeaOff; k < tScanHi; k++)
+                            {
+                                if (work[k] == 0xE8 && work[k + 5] == 0x90 &&
+                                    work[k + 6] == 0x83 && work[k + 7] == 0xBD &&
+                                    work[k + 12] == 0x01 && work[k + 13] == 0x75)
+                                {
+                                    uint callVa = textVa + (uint)(k - textPtr);
+                                    int rel = BitConverter.ToInt32(work, k + 1);
+                                    long dst = (long)(callVa + 5) + rel;
+                                    if (dst >= textVa && dst < (long)textVa + textSize)
+                                    {
+                                        // 驗證後面還有 2 個對同一個 icon_button 的呼叫（import-file、folder）
+                                        int sameCount = 0;
+                                        int verifyHi = Math.Min(textMax - 5, k + 0x260);
+                                        for (int v = k + 5; v < verifyHi; v++)
+                                        {
+                                            if (work[v] == 0xE8)
+                                            {
+                                                uint vVa = textVa + (uint)(v - textPtr);
+                                                if ((long)(vVa + 5) + BitConverter.ToInt32(work, v + 1) == dst) sameCount++;
+                                            }
+                                        }
+                                        if (sameCount == 2)
+                                        {
+                                            themesImportUrlCallRva = callVa;
+                                            iconButtonTarget = (uint)dst;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // (b) 從 Hero「Reload All」錨點精準萃取 alloc_action_slot、action_button、vtable 與 gpui 偏移
+                        int rLeaOff = (int)(textPtr + (anchorReloadAll - textVa));
+                        int rLo = Math.Max(textMin, rLeaOff - 0x70);
+                        for (int k = rLo; k <= rLeaOff - 7; k++)
+                        {
+                            if (k <= rLeaOff - 15 && work[k] == 0x48 && work[k + 1] == 0xB8 &&
+                                work[k + 2] == 0x0F && work[k + 3] == 0x00 && work[k + 4] == 0x00 && work[k + 5] == 0x00 &&
+                                work[k + 6] == 0x00 && work[k + 7] == 0x00 && work[k + 8] == 0x00 && work[k + 9] == 0x80)
+                            {
+                                for (int m = k + 10; m <= Math.Min(rLeaOff - 5, k + 36); m++)
+                                {
+                                    if (work[m] == 0xE8)
+                                    {
+                                        uint cVa = textVa + (uint)(m - textPtr);
+                                        long d = (long)(cVa + 5) + BitConverter.ToInt32(work, m + 1);
+                                        if (d >= textVa && d < (long)textVa + textSize) { allocActionSlotTarget = (uint)d; break; }
+                                    }
+                                }
+                            }
+                            if (gpuiAllocOff == 0 && work[k] == 0xFF && work[k + 1] == 0x97) // call [rdi + disp32]
+                            {
+                                uint off = BitConverter.ToUInt32(work, k + 2);
+                                if (off >= 0x100 && off <= 0x600) gpuiAllocOff = off;
+                            }
+                            if (actionVtableRva == 0 && work[k] == 0x4C && work[k + 1] == 0x8D && work[k + 2] == 0x35) // lea r14, [rip+disp32]
+                            {
+                                uint lVa = textVa + (uint)(k - textPtr);
+                                long vt = (long)(lVa + 7) + BitConverter.ToInt32(work, k + 3);
+                                if (vt >= rdataVa && vt + 32 <= (long)rdataVa + rdataSize)
+                                {
+                                    int vOff = (int)(rdataPtr + (uint)(vt - rdataVa));
+                                    if (BitConverter.ToUInt64(work, vOff + 8) == 8 && BitConverter.ToUInt64(work, vOff + 16) == 8)
+                                        actionVtableRva = (uint)vt;
+                                }
+                            }
+                        }
+                        int rHi = Math.Min(textMax - 6, rLeaOff + 0x100);
+                        for (int k = rLeaOff; k < rHi; k++)
+                        {
+                            if (actionButtonTarget == 0 && work[k] == 0xE8)
+                            {
+                                uint cVa = textVa + (uint)(k - textPtr);
+                                long d = (long)(cVa + 5) + BitConverter.ToInt32(work, k + 1);
+                                if (d >= textVa && d < (long)textVa + textSize)
+                                {
+                                    // 驗證 action_button 結尾確實回傳 2048B (0x800) Button 結構
+                                    int abOff = (int)(textPtr + ((uint)d - textVa));
+                                    int abEnd = Math.Min(textMax - 6, abOff + 0x200);
+                                    bool is2048 = false;
+                                    for (int j = abOff; j < abEnd; j++)
+                                    {
+                                        if (work[j] == 0x41 && work[j + 1] == 0xB8 &&
+                                            work[j + 2] == 0x00 && work[j + 3] == 0x08 && work[j + 4] == 0x00 && work[j + 5] == 0x00)
+                                        {
+                                            is2048 = true;
+                                            break;
+                                        }
+                                    }
+                                    if (is2048) actionButtonTarget = (uint)d;
+                                }
+                            }
+                            if (actionButtonTarget != 0 && gpuiDivChildBtnOff == 0 && work[k] == 0xFF && work[k + 1] == 0x90) // call [rax + disp32]
+                            {
+                                uint off = BitConverter.ToUInt32(work, k + 2);
+                                if (off >= 0x100 && off <= 0x600) gpuiDivChildBtnOff = off;
+                            }
+                        }
+
+                        // (c) 從 plugins::card 的 OpenPlugin (tag 6) 精準萃取 Rust HeapAlloc 包裝函式
+                        int pCardOff = (int)(textPtr + (pluginsCardCallRva - textVa));
+                        int pScanHi = Math.Min(textMax - 10, pCardOff + 0x600);
+                        for (int k = pCardOff; k < pScanHi; k++)
+                        {
+                            if (work[k] == 0x48 && work[k + 1] == 0xBA &&
+                                work[k + 2] == 0x06 && work[k + 3] == 0x00 && work[k + 4] == 0x00 && work[k + 5] == 0x00 &&
+                                work[k + 6] == 0x00 && work[k + 7] == 0x00 && work[k + 8] == 0x00 && work[k + 9] == 0x80)
+                            {
+                                int backLo = Math.Max(textMin, k - 0x90);
+                                for (int m = k - 10; m >= backLo; m--)
+                                {
+                                    if (work[m] == 0x31 && work[m + 1] == 0xD2 &&
+                                        work[m + 2] == 0x4D && work[m + 3] == 0x89 && work[m + 4] == 0xE8 &&
+                                        work[m + 5] == 0xE8)
+                                    {
+                                        uint cVa = textVa + (uint)(m + 5 - textPtr);
+                                        long d = (long)(cVa + 5) + BitConverter.ToInt32(work, m + 6);
+                                        if (d >= textVa && d < (long)textVa + textSize)
+                                        {
+                                            int aOff = (int)(textPtr + ((uint)d - textVa));
+                                            if (aOff + 16 < textMax &&
+                                                work[aOff] == 0x55 && work[aOff + 1] == 0x56 && work[aOff + 2] == 0x57 &&
+                                                work[aOff + 3] == 0x48 && work[aOff + 4] == 0x83 && work[aOff + 5] == 0xEC && work[aOff + 6] == 0x20)
+                                            {
+                                                rustAllocTarget = (uint)d;
+                                            }
+                                        }
+                                        break;
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+
+                    if (themesImportUrlCallRva != 0 && iconButtonTarget != 0 &&
+                        allocActionSlotTarget != 0 && actionButtonTarget != 0 && actionVtableRva != 0 &&
+                        gpuiAllocOff != 0 && gpuiDivChildBtnOff != 0 && rustAllocTarget != 0)
+                    {
+                        while ((code.Count & 15) != 0) code.Add(0xCC);
+                        uint themesBtnTrampVa = emberxVa + (uint)code.Count;
+
+                        // 保留 6 個 callee-saved 暫存器並開闢 0x988 bytes（< 4KB 單頁且 rsp 16-byte 對齊！）
+                        code.AddRange(new byte[] { 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57 }); // push rsi,rdi,r12..r15
+                        code.AddRange(new byte[] { 0x48, 0x81, 0xEC, 0x88, 0x09, 0x00, 0x00 });                   // sub rsp, 0x988
+                        code.AddRange(new byte[] { 0x49, 0x89, 0xCC });                                           // mov r12, rcx
+                        code.AddRange(new byte[] { 0x49, 0x89, 0xD5 });                                           // mov r13, rdx (gpui_ctx)
+                        code.AddRange(new byte[] { 0x4D, 0x89, 0xC6 });                                           // mov r14, r8
+                        code.AddRange(new byte[] { 0x4D, 0x89, 0xCF });                                           // mov r15, r9
+
+                        var jzTailPatches = new List<int>(5);
+                        // 防呆檢查：gpui_ctx、row_div、alloc_or_oom、div_child_button 任一為空即安全跳回原按鈕
+                        code.AddRange(new byte[] { 0x4D, 0x85, 0xED });                                           // test r13, r13
+                        jzTailPatches.Add(code.Count + 2);
+                        code.AddRange(new byte[] { 0x0F, 0x84, 0, 0, 0, 0 });                                     // jz .tail
+                        code.AddRange(new byte[] { 0x48, 0x85, 0xDB });                                           // test rbx, rbx
+                        jzTailPatches.Add(code.Count + 2);
+                        code.AddRange(new byte[] { 0x0F, 0x84, 0, 0, 0, 0 });                                     // jz .tail
+                        code.AddRange(new byte[] { 0x49, 0x8B, 0x85 });                                           // mov rax, [r13 + gpuiAllocOff]
+                        code.AddRange(BitConverter.GetBytes(gpuiAllocOff));
+                        code.AddRange(new byte[] { 0x48, 0x85, 0xC0 });                                           // test rax, rax
+                        jzTailPatches.Add(code.Count + 2);
+                        code.AddRange(new byte[] { 0x0F, 0x84, 0, 0, 0, 0 });                                     // jz .tail
+                        code.AddRange(new byte[] { 0x49, 0x8B, 0x85 });                                           // mov rax, [r13 + gpuiDivChildBtnOff]
+                        code.AddRange(BitConverter.GetBytes(gpuiDivChildBtnOff));
+                        code.AddRange(new byte[] { 0x48, 0x85, 0xC0 });                                           // test rax, rax
+                        jzTailPatches.Add(code.Count + 2);
+                        code.AddRange(new byte[] { 0x0F, 0x84, 0, 0, 0, 0 });                                     // jz .tail
+
+                        // 配置 11 bytes 的 Rust String("ember-theme") 交由原生 SettingsAction::OpenPlugin 接管生命週期
+                        code.AddRange(new byte[] { 0x31, 0xD2 });                                                 // xor edx, edx
+                        code.AddRange(new byte[] { 0x41, 0xB8, 0x0B, 0x00, 0x00, 0x00 });                         // mov r8d, 11
+                        int allocCallPos = code.Count + 1;
+                        code.AddRange(new byte[] { 0xE8, 0, 0, 0, 0 });                                           // call rustAllocTarget
+                        byte[] allocRelB = BitConverter.GetBytes((int)((long)rustAllocTarget - (long)(emberxVa + (uint)code.Count)));
+                        for (int i = 0; i < 4; i++) code[allocCallPos + i] = allocRelB[i];
+                        code.AddRange(new byte[] { 0x48, 0x85, 0xC0 });                                           // test rax, rax
+                        jzTailPatches.Add(code.Count + 2);
+                        code.AddRange(new byte[] { 0x0F, 0x84, 0, 0, 0, 0 });                                     // jz .tail
+
+                        code.AddRange(new byte[] { 0x48, 0xB9, 0x65, 0x6D, 0x62, 0x65, 0x72, 0x2D, 0x74, 0x68 }); // mov rcx, "ember-th"
+                        code.AddRange(new byte[] { 0x48, 0x89, 0x08 });                                           // mov [rax], rcx
+                        code.AddRange(new byte[] { 0x66, 0xC7, 0x40, 0x08, 0x65, 0x6D });                         // mov word [rax+8], "em"
+                        code.AddRange(new byte[] { 0xC6, 0x40, 0x0A, 0x65 });                                     // mov byte [rax+10], 'e'
+
+                        // 填妥 48B SettingsAction::OpenPlugin("ember-theme") 於 [rsp+0x50]
+                        code.AddRange(new byte[] { 0x48, 0xB9, 0x06, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80 }); // mov rcx, tag 6
+                        code.AddRange(new byte[] { 0x48, 0x89, 0x4C, 0x24, 0x50 });                               // mov [rsp+0x50], rcx
+                        code.AddRange(new byte[] { 0x48, 0xC7, 0x44, 0x24, 0x58, 0x0B, 0x00, 0x00, 0x00 });       // mov qword [rsp+0x58], 11
+                        code.AddRange(new byte[] { 0x48, 0x89, 0x44, 0x24, 0x60 });                               // mov [rsp+0x60], rax
+                        code.AddRange(new byte[] { 0x48, 0xC7, 0x44, 0x24, 0x68, 0x0B, 0x00, 0x00, 0x00 });       // mov qword [rsp+0x68], 11
+                        code.AddRange(new byte[] { 0x31, 0xC0 });                                                 // xor eax, eax
+                        code.AddRange(new byte[] { 0x48, 0x89, 0x44, 0x24, 0x70 });                               // mov [rsp+0x70], rax
+                        code.AddRange(new byte[] { 0x48, 0x89, 0x44, 0x24, 0x78 });                               // mov [rsp+0x78], rax
+
+                        code.AddRange(new byte[] { 0x48, 0x8D, 0x4C, 0x24, 0x50 });                               // lea rcx, [rsp+0x50]
+                        int slotCallPos = code.Count + 1;
+                        code.AddRange(new byte[] { 0xE8, 0, 0, 0, 0 });                                           // call allocActionSlotTarget
+                        byte[] slotRelB = BitConverter.GetBytes((int)((long)allocActionSlotTarget - (long)(emberxVa + (uint)code.Count)));
+                        for (int i = 0; i < 4; i++) code[slotCallPos + i] = slotRelB[i];
+                        code.AddRange(new byte[] { 0x48, 0x89, 0xC6 });                                           // mov rsi, rax (slot_handle)
+
+                        // 以 Discord 原生配置器建立 Arc<u64>(slot_handle)
+                        code.AddRange(new byte[] { 0xB9, 0x08, 0x00, 0x00, 0x00 });                               // mov ecx, 8
+                        code.AddRange(new byte[] { 0xBA, 0x18, 0x00, 0x00, 0x00 });                               // mov edx, 24
+                        code.AddRange(new byte[] { 0x41, 0xFF, 0x95 });                                           // call [r13 + gpuiAllocOff]
+                        code.AddRange(BitConverter.GetBytes(gpuiAllocOff));
+                        code.AddRange(new byte[] { 0x48, 0xC7, 0x00, 0x01, 0x00, 0x00, 0x00 });                   // mov qword [rax], 1
+                        code.AddRange(new byte[] { 0x48, 0xC7, 0x40, 0x08, 0x01, 0x00, 0x00, 0x00 });             // mov qword [rax+8], 1
+                        code.AddRange(new byte[] { 0x48, 0x89, 0x70, 0x10 });                                     // mov [rax+16], rsi
+
+                        // 呼叫原生 action_button 建立 Primary 藍色「上傳背景 / 調色盤」按鈕於 [rsp+0x180] (2048B)
+                        code.AddRange(new byte[] { 0x48, 0x89, 0x44, 0x24, 0x48 });                               // mov [rsp+0x48], rax (arc)
+                        int vtLeaPos = code.Count + 3;
+                        code.AddRange(new byte[] { 0x48, 0x8D, 0x05, 0, 0, 0, 0 });                               // lea rax, [rip+actionVtableRva]
+                        byte[] vtDispB = BitConverter.GetBytes((int)((long)actionVtableRva - (long)(emberxVa + (uint)code.Count)));
+                        for (int i = 0; i < 4; i++) code[vtLeaPos + i] = vtDispB[i];
+                        code.AddRange(new byte[] { 0x48, 0x89, 0x44, 0x24, 0x40 });                               // mov [rsp+0x40], rax (vtable)
+                        code.AddRange(new byte[] { 0xC6, 0x44, 0x24, 0x38, 0x01 });                               // size = 1 (Small, 32px)
+                        code.AddRange(new byte[] { 0xC6, 0x44, 0x24, 0x30, 0x00 });                               // variant = 0 (Primary Blurple)
+                        code.AddRange(new byte[] { 0x48, 0xC7, 0x44, 0x24, 0x28 });                               // mov qword [rsp+0x28], labelLen
+                        code.AddRange(BitConverter.GetBytes(emberThemeBtnLabel.Value));
+                        int lblLeaPos = code.Count + 3;
+                        code.AddRange(new byte[] { 0x48, 0x8D, 0x05, 0, 0, 0, 0 });                               // lea rax, [rip+labelRva]
+                        byte[] lblDispB = BitConverter.GetBytes((int)((long)emberThemeBtnLabel.Key - (long)(emberxVa + (uint)code.Count)));
+                        for (int i = 0; i < 4; i++) code[lblLeaPos + i] = lblDispB[i];
+                        code.AddRange(new byte[] { 0x48, 0x89, 0x44, 0x24, 0x20 });                               // mov [rsp+0x20], rax
+                        code.AddRange(new byte[] { 0x41, 0xB9 });                                                 // mov r9d, idLen
+                        code.AddRange(BitConverter.GetBytes(emberThemeBtnId.Value));
+                        int idLeaPos = code.Count + 3;
+                        code.AddRange(new byte[] { 0x4C, 0x8D, 0x05, 0, 0, 0, 0 });                               // lea r8, [rip+idRva]
+                        byte[] idDispB = BitConverter.GetBytes((int)((long)emberThemeBtnId.Key - (long)(emberxVa + (uint)code.Count)));
+                        for (int i = 0; i < 4; i++) code[idLeaPos + i] = idDispB[i];
+                        code.AddRange(new byte[] { 0x4C, 0x89, 0xEA });                                           // mov rdx, r13 (gpui_ctx)
+                        code.AddRange(new byte[] { 0x48, 0x8D, 0x8C, 0x24, 0x80, 0x01, 0x00, 0x00 });             // lea rcx, [rsp+0x180]
+                        int abCallPos = code.Count + 1;
+                        code.AddRange(new byte[] { 0xE8, 0, 0, 0, 0 });                                           // call actionButtonTarget
+                        byte[] abRelB = BitConverter.GetBytes((int)((long)actionButtonTarget - (long)(emberxVa + (uint)code.Count)));
+                        for (int i = 0; i < 4; i++) code[abCallPos + i] = abRelB[i];
+
+                        // 清空 256B new_div_buf([rsp+0x80]) -> 呼叫 div_child_button 加入 row_div(rbx) -> 寫回 rbx
+                        code.AddRange(new byte[] { 0x48, 0x8D, 0xBC, 0x24, 0x80, 0x00, 0x00, 0x00 });             // lea rdi, [rsp+0x80]
+                        code.AddRange(new byte[] { 0x31, 0xC0, 0xB9, 0x20, 0x00, 0x00, 0x00, 0xFC, 0xF3, 0x48, 0xAB }); // xor eax; mov ecx,32; cld; rep stosq
+                        code.AddRange(new byte[] { 0x48, 0x8D, 0x8C, 0x24, 0x80, 0x00, 0x00, 0x00 });             // lea rcx, [rsp+0x80]
+                        code.AddRange(new byte[] { 0x48, 0x89, 0xDA });                                           // mov rdx, rbx
+                        code.AddRange(new byte[] { 0x4C, 0x8D, 0x84, 0x24, 0x80, 0x01, 0x00, 0x00 });             // lea r8, [rsp+0x180]
+                        code.AddRange(new byte[] { 0x41, 0xFF, 0x95 });                                           // call [r13 + gpuiDivChildBtnOff]
+                        code.AddRange(BitConverter.GetBytes(gpuiDivChildBtnOff));
+                        code.AddRange(new byte[] { 0x48, 0x89, 0xDF });                                           // mov rdi, rbx
+                        code.AddRange(new byte[] { 0x48, 0x8D, 0xB4, 0x24, 0x80, 0x00, 0x00, 0x00 });             // lea rsi, [rsp+0x80]
+                        code.AddRange(new byte[] { 0xB9, 0x20, 0x00, 0x00, 0x00, 0xFC, 0xF3, 0x48, 0xA5 });       // mov ecx,32; cld; rep movsq
+
+                        // .tail: 完整還原暫存器與堆疊並尾端跳回原版 icon_button
+                        int lblTail = code.Count;
+                        for (int p = 0; p < jzTailPatches.Count; p++)
+                        {
+                            byte[] jb = BitConverter.GetBytes(lblTail - (jzTailPatches[p] + 4));
+                            for (int i = 0; i < 4; i++) code[jzTailPatches[p] + i] = jb[i];
+                        }
+                        code.AddRange(new byte[] { 0x4C, 0x89, 0xE1 });                                           // mov rcx, r12
+                        code.AddRange(new byte[] { 0x4C, 0x89, 0xEA });                                           // mov rdx, r13
+                        code.AddRange(new byte[] { 0x4D, 0x89, 0xF0 });                                           // mov r8, r14
+                        code.AddRange(new byte[] { 0x4D, 0x89, 0xF9 });                                           // mov r9, r15
+                        code.AddRange(new byte[] { 0x48, 0x81, 0xC4, 0x88, 0x09, 0x00, 0x00 });                   // add rsp, 0x988
+                        code.AddRange(new byte[] { 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E }); // pop r15..rsi
+                        int jmpIconPos = code.Count + 1;
+                        code.AddRange(new byte[] { 0xE9, 0, 0, 0, 0 });                                           // jmp iconButtonTarget
+                        byte[] jmpIconB = BitConverter.GetBytes((int)((long)iconButtonTarget - (long)(emberxVa + (uint)code.Count)));
+                        for (int i = 0; i < 4; i++) code[jmpIconPos + i] = jmpIconB[i];
+
+                        trampCode = code.ToArray();
+
+                        int impCallOff = (int)(textPtr + (themesImportUrlCallRva - textVa));
+                        int impRel = (int)((long)themesBtnTrampVa - (long)(themesImportUrlCallRva + 5));
+                        Array.Copy(BitConverter.GetBytes(impRel), 0, work, impCallOff + 1, 4);
+                        sites++;
+                    }
+                }
             }
 
             if (sites == 0 || pool.Count == 0) return origBytes;
@@ -4396,6 +4944,7 @@ namespace EmberInstaller
             uint emberRawPtr = AlignUpU32((uint)work.Length, fileAlign);
             uint emberRawSize = AlignUpU32((uint)pool.Count, fileAlign);
             uint emberxVaFinal = AlignUpU32(emberVa + (uint)pool.Count, secAlign);
+            if (trampCode != null && emberxVaFinal != emberxVaPlanned) return origBytes;
             uint emberxRawPtr = emberRawPtr + emberRawSize;
             uint emberxRawSize = trampCode != null ? AlignUpU32((uint)trampCode.Length, fileAlign) : 0u;
             uint totalFileLen = emberxRawPtr + emberxRawSize;
@@ -4700,7 +5249,7 @@ namespace EmberInstaller
             string dllDest = Path.Combine(install.AppDir, "phoenix.dll");
             string dllOrig = Path.Combine(install.AppDir, "phoenix.dll.orig");
             string stampPath = Path.Combine(install.AppDir, "phxcord-version.txt");
-            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh6" : "en1");
+            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh7" : "en1");
             bool needDll = repair || !File.Exists(dllDest) ||
                 !File.Exists(stampPath) ||
                 !string.Equals(File.ReadAllText(stampPath).Trim(), desiredStamp, StringComparison.Ordinal);

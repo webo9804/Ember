@@ -22,8 +22,18 @@ const T = IS_EN
       btnPicking: "Waiting for file dialog...",
       secThemeTitle: "Active Background",
       optNone: "Default Discord",
-      secPaletteTitle: "Color Palette",
-      hexFieldTitle: "Custom Hex Color (#RRGGBB)",
+      secPaletteTitle: "Quick Color Swatches",
+      secRgbTitle: "RGB Color Mixer (0–255)",
+      secHslTitle: "HSL Fine-Tuning",
+      btnModeRgb: "RGB Sliders",
+      btnModeHsl: "HSL Sliders",
+      rLabel: "Red (R)",
+      gLabel: "Green (G)",
+      bLabel: "Blue (B)",
+      hexFieldTitle: "Color Code (#RRGGBB, #RGB, or R,G,B)",
+      btnApplyColor: "Apply Color Code",
+      toastBadColor: "Enter a valid color like #f97316, #f90, or 249,115,22",
+      tipNativePicker: "Tip: Full 2D color wheel is also in Settings -> Plugins -> Ember Appearance -> Accent Color.",
       hueLabel: "Hue",
       satLabel: "Saturation",
       litLabel: "Lightness",
@@ -49,12 +59,16 @@ const T = IS_EN
       cmdWallDesc: "Upload a background image or .theme.css directly inside Discord",
       setPickTitle: "Upload Background Image / Theme...",
       setPickDesc: "Upload a PNG/JPG/BMP wallpaper or .theme.css file right inside Discord",
-      setOpenTitle: "Open Appearance Panel (/bg)",
-      setOpenDesc: "Adjust wallpaper, colors, dimness, and channel/UI boxes live",
+      setOpenTitle: "Open Floating Color Studio (/bg)",
+      setOpenDesc: "Open floating RGB/HSL mixer, quick swatches, dimness & box opacity panel",
+      setAccountTitle: "Bottom-Left Quick Button",
+      setAccountDesc: "Show palette button next to the Settings gear at the bottom-left",
       setHeaderTitle: "Top Bar Shortcut",
       setHeaderDesc: "Show palette button in the top toolbar",
-      setAccentTitle: "Accent Color",
-      setAccentDesc: "Full color picker (syncs live and persists across restarts)",
+      setAccentTitle: "Accent Color (2D Color Picker)",
+      setAccentDesc: "Full 2D color wheel (syncs live and persists across restarts)",
+      setColorCodeTitle: "Color Code (#RRGGBB, #RGB, or R,G,B)",
+      setColorCodeDesc: "Type any hex or RGB code (e.g. #f97316 or 249,115,22) to apply live",
       setDimTitle: "Background Dim (%)",
       setPanelTitle: "Channel & UI Box Opacity (%)",
       setGlowTitle: "Edge Glow (%)",
@@ -85,8 +99,18 @@ const T = IS_EN
       btnPicking: "等待選擇檔案…",
       secThemeTitle: "背景主題",
       optNone: "原版外觀",
-      secPaletteTitle: "調色盤",
-      hexFieldTitle: "自訂色碼（#RRGGBB）",
+      secPaletteTitle: "常用快速配色",
+      secRgbTitle: "RGB 調色盤（紅／綠／藍 0–255）",
+      secHslTitle: "HSL 色相微調",
+      btnModeRgb: "RGB 調色盤",
+      btnModeHsl: "HSL 調色盤",
+      rLabel: "紅 (R)",
+      gLabel: "綠 (G)",
+      bLabel: "藍 (B)",
+      hexFieldTitle: "輸入顏色代碼（#RRGGBB、#RGB 或 R,G,B）",
+      btnApplyColor: "套用色碼",
+      toastBadColor: "請輸入正確色碼，例如 #f97316、#f90 或 249, 115, 22",
+      tipNativePicker: "提示：若想用 2D 方形全彩調色盤，可在「Ember 設定 → 插件管理 → Ember 背景圖片與調色盤 → 主題配色」使用喔！",
       hueLabel: "色相",
       satLabel: "飽和度",
       litLabel: "明度",
@@ -112,12 +136,16 @@ const T = IS_EN
       cmdWallDesc: "在 Discord 內直接上傳背景圖片或匯入 .theme.css",
       setPickTitle: "上傳背景圖片 / 匯入主題…",
       setPickDesc: "直接在 Discord 內上傳 PNG／JPG／BMP 背景圖片或 .theme.css 主題檔",
-      setOpenTitle: "開啟外觀面板（/bg）",
-      setOpenDesc: "即時調整背景圖、配色、背景暗度與頻道／介面框透明度",
+      setOpenTitle: "開啟浮動調色面板（RGB 滑桿／/bg）",
+      setOpenDesc: "開啟可拖曳的浮動調色盤（12 色快速切換、RGB 滑桿、背景暗度與框體透明度）",
+      setAccountTitle: "左下角個人列快捷鈕",
+      setAccountDesc: "在左下角齒輪設定鈕旁顯示外觀調色盤快捷鈕",
       setHeaderTitle: "頂部工具列快捷鈕",
       setHeaderDesc: "在上方工具列顯示外觀按鈕",
-      setAccentTitle: "主題配色",
-      setAccentDesc: "原生效能調色盤（即時套用，重開 Discord 也會保留）",
+      setAccentTitle: "主題配色（2D 全彩調色盤）",
+      setAccentDesc: "原生 2D 調色盤（即時套用，重開 Discord 也會保留）",
+      setColorCodeTitle: "輸入顏色代碼（#RRGGBB、#RGB 或 R,G,B）",
+      setColorCodeDesc: "直接輸入色碼（如 #f97316、#f90 或 249,115,22）即刻套用",
       setDimTitle: "背景暗度（%）",
       setPanelTitle: "頻道與介面框透明度（%）",
       setGlowTitle: "邊緣微光（%）",
@@ -146,9 +174,34 @@ function clamp(v, lo, hi) {
 }
 
 function normalizeHex(raw) {
-  const s = String(raw || "").trim().replace(/^#/, "");
-  if (!/^[0-9a-fA-F]{6}$/.test(s)) return null;
-  return "#" + s.toLowerCase();
+  const s = String(raw || "").trim();
+  if (!s) return null;
+  // 支援 #RRGGBB、RRGGBB 與 3 碼簡寫 #RGB
+  const hexRaw = s.replace(/^#/, "");
+  if (/^[0-9a-fA-F]{6}$/.test(hexRaw)) {
+    return "#" + hexRaw.toLowerCase();
+  }
+  if (/^[0-9a-fA-F]{3}$/.test(hexRaw)) {
+    return (
+      "#" +
+      (
+        hexRaw[0] + hexRaw[0] +
+        hexRaw[1] + hexRaw[1] +
+        hexRaw[2] + hexRaw[2]
+      ).toLowerCase()
+    );
+  }
+  // 同時支援 rgb(249, 115, 22) 或 249, 115, 22 格式喔
+  const rgbMatch = s.match(/^(?:rgba?\s*\(\s*)?(\d{1,3})\s*[,\s]\s*(\d{1,3})\s*[,\s]\s*(\d{1,3})(?:\s*[,\s][^)]*)?\)?$/i);
+  if (rgbMatch) {
+    const r = parseInt(rgbMatch[1], 10);
+    const g = parseInt(rgbMatch[2], 10);
+    const b = parseInt(rgbMatch[3], 10);
+    if (r <= 255 && g <= 255 && b <= 255) {
+      return rgbToHex(r, g, b);
+    }
+  }
+  return null;
 }
 
 function hexToRgb(hex) {
@@ -377,9 +430,14 @@ function ensureWallpaperNative(quiet) {
 
 const studio = {
   hex: "#f97316",
+  r: 249,
+  g: 115,
+  b: 22,
   h: 25,
   s: 95,
   l: 53,
+  colorMode: "rgb",
+  draftColorText: "#F97316",
   dimPct: 48,
   panelPct: 38,
   glowPct: 6,
@@ -418,8 +476,12 @@ function syncFromActiveTheme() {
     const saved = readSavedNoWallpaperLook();
     if (saved) {
       studio.hex = saved.hex;
+      studio.draftColorText = studio.hex.toUpperCase();
       studio.panelPct = saved.panelPct;
       const rgb = hexToRgb(studio.hex);
+      studio.r = rgb.r;
+      studio.g = rgb.g;
+      studio.b = rgb.b;
       const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
       studio.h = hsl.h;
       studio.s = hsl.s;
@@ -438,8 +500,12 @@ function syncFromActiveTheme() {
   if (pAccent && typeof pAccent.value === "string") {
     studio.hasAccent = true;
     studio.hex = normalizeHex(pAccent.value) || "#f97316";
+    studio.draftColorText = studio.hex.toUpperCase();
     studio.lastAppliedAccent = studio.hex;
     const rgb = hexToRgb(studio.hex);
+    studio.r = rgb.r;
+    studio.g = rgb.g;
+    studio.b = rgb.b;
     const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
     studio.h = hsl.h;
     studio.s = hsl.s;
@@ -519,7 +585,11 @@ function applyAccentColor(hex, showToast, useCache) {
     return;
   }
   studio.hex = clean;
+  studio.draftColorText = clean.toUpperCase();
   const rgb = hexToRgb(clean);
+  studio.r = rgb.r;
+  studio.g = rgb.g;
+  studio.b = rgb.b;
   const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
   studio.h = hsl.h;
   studio.s = hsl.s;
@@ -703,7 +773,7 @@ function buildHeaderItems() {
   return [
     {
       type: "badge",
-      text: T.badgePrefix + studio.hex.toUpperCase(),
+      text: `${T.badgePrefix}${studio.hex.toUpperCase()} · RGB(${studio.r}, ${studio.g}, ${studio.b})`,
       color: hexToInt(studio.hex),
     },
   ];
@@ -796,67 +866,170 @@ function buildPanelSections() {
     });
   }
 
-  // 4. Custom hex code input (applies live once 6 hex digits are typed, without resetting cursor mid-edit)
+  // 4. Custom color code input (#RRGGBB, #RGB, or R,G,B) + explicit Apply button
   sections.push({
     type: "field",
     title: T.hexFieldTitle,
-    value: studio.hex.toUpperCase(),
+    value: studio.draftColorText || studio.hex.toUpperCase(),
     onInput(text) {
-      const parsed = normalizeHex(text);
-      if (parsed && parsed !== studio.hex) {
-        applyAccentColor(parsed, false, false);
+      studio.draftColorText = String(text || "");
+      const s = studio.draftColorText.trim();
+      // 輸入完整 6 碼色碼或 rgb(...) 時即時預覽，不重繪輸入框避免游標跳掉喔
+      const isFullHex = /^#?[0-9a-fA-F]{6}$/.test(s);
+      const isRgb = /^rgba?\s*\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*\)$/i.test(s);
+      if (isFullHex || isRgb) {
+        const parsed = normalizeHex(s);
+        if (parsed && parsed !== studio.hex) {
+          applyAccentColor(parsed, false, false);
+        }
       }
     },
   });
+  sections.push({
+    type: "buttons",
+    buttons: [
+      {
+        label: T.btnApplyColor,
+        size: "small",
+        primary: true,
+        onPress() {
+          const parsed = normalizeHex(studio.draftColorText);
+          if (!parsed) {
+            if (phoenix.ui && phoenix.ui.toast) phoenix.ui.toast(T.toastBadColor);
+            return;
+          }
+          applyAccentColor(parsed, true, false);
+          refreshPanelFull();
+        },
+      },
+      {
+        label: T.btnModeRgb,
+        size: "small",
+        primary: studio.colorMode === "rgb",
+        onPress() {
+          if (studio.colorMode !== "rgb") {
+            studio.colorMode = "rgb";
+            refreshPanelFull();
+          }
+        },
+      },
+      {
+        label: T.btnModeHsl,
+        size: "small",
+        primary: studio.colorMode === "hsl",
+        onPress() {
+          if (studio.colorMode !== "hsl") {
+            studio.colorMode = "hsl";
+            refreshPanelFull();
+          }
+        },
+      },
+    ],
+  });
 
-  // 5. Full HSL fine-tuning sliders
+  // 5. RGB (0-255) or HSL interactive color mixer sliders
+  if (studio.colorMode === "rgb") {
+    sections.push({
+      type: "slider",
+      title: T.rLabel,
+      min: 0,
+      max: 255,
+      step: 1,
+      value: studio.r,
+      readout: `${studio.r}`,
+      onSlide(val) {
+        const next = Math.round(clamp(val, 0, 255));
+        if (next === studio.r) return;
+        studio.r = next;
+        studio.pendingAccent = rgbToHex(studio.r, studio.g, studio.b);
+        scheduleSlideCommit();
+      },
+    });
+    sections.push({
+      type: "slider",
+      title: T.gLabel,
+      min: 0,
+      max: 255,
+      step: 1,
+      value: studio.g,
+      readout: `${studio.g}`,
+      onSlide(val) {
+        const next = Math.round(clamp(val, 0, 255));
+        if (next === studio.g) return;
+        studio.g = next;
+        studio.pendingAccent = rgbToHex(studio.r, studio.g, studio.b);
+        scheduleSlideCommit();
+      },
+    });
+    sections.push({
+      type: "slider",
+      title: T.bLabel,
+      min: 0,
+      max: 255,
+      step: 1,
+      value: studio.b,
+      readout: `${studio.b}`,
+      onSlide(val) {
+        const next = Math.round(clamp(val, 0, 255));
+        if (next === studio.b) return;
+        studio.b = next;
+        studio.pendingAccent = rgbToHex(studio.r, studio.g, studio.b);
+        scheduleSlideCommit();
+      },
+    });
+  } else {
+    sections.push({
+      type: "slider",
+      title: T.hueLabel,
+      min: 0,
+      max: 360,
+      step: 5,
+      value: studio.h,
+      readout: `${studio.h}°`,
+      onSlide(val) {
+        const next = Math.round(val);
+        if (next === studio.h) return;
+        studio.h = next;
+        studio.pendingAccent = hslToHex(studio.h, studio.s, studio.l);
+        scheduleSlideCommit();
+      },
+    });
+    sections.push({
+      type: "slider",
+      title: T.satLabel,
+      min: 0,
+      max: 100,
+      step: 5,
+      value: studio.s,
+      readout: `${studio.s}%`,
+      onSlide(val) {
+        const next = Math.round(val);
+        if (next === studio.s) return;
+        studio.s = next;
+        studio.pendingAccent = hslToHex(studio.h, studio.s, studio.l);
+        scheduleSlideCommit();
+      },
+    });
+    sections.push({
+      type: "slider",
+      title: T.litLabel,
+      min: 25,
+      max: 85,
+      step: 5,
+      value: studio.l,
+      readout: `${studio.l}%`,
+      onSlide(val) {
+        const next = Math.round(val);
+        if (next === studio.l) return;
+        studio.l = next;
+        studio.pendingAccent = hslToHex(studio.h, studio.s, studio.l);
+        scheduleSlideCommit();
+      },
+    });
+  }
   sections.push({
-    type: "slider",
-    title: T.hueLabel,
-    min: 0,
-    max: 360,
-    step: 5,
-    value: studio.h,
-    readout: `${studio.h}°`,
-    onSlide(val) {
-      const next = Math.round(val);
-      if (next === studio.h) return;
-      studio.h = next;
-      studio.pendingAccent = hslToHex(studio.h, studio.s, studio.l);
-      scheduleSlideCommit();
-    },
-  });
-  sections.push({
-    type: "slider",
-    title: T.satLabel,
-    min: 0,
-    max: 100,
-    step: 5,
-    value: studio.s,
-    readout: `${studio.s}%`,
-    onSlide(val) {
-      const next = Math.round(val);
-      if (next === studio.s) return;
-      studio.s = next;
-      studio.pendingAccent = hslToHex(studio.h, studio.s, studio.l);
-      scheduleSlideCommit();
-    },
-  });
-  sections.push({
-    type: "slider",
-    title: T.litLabel,
-    min: 25,
-    max: 85,
-    step: 5,
-    value: studio.l,
-    readout: `${studio.l}%`,
-    onSlide(val) {
-      const next = Math.round(val);
-      if (next === studio.l) return;
-      studio.l = next;
-      studio.pendingAccent = hslToHex(studio.h, studio.s, studio.l);
-      scheduleSlideCommit();
-    },
+    type: "notice",
+    message: T.tipNativePicker,
   });
 
   // 6. Wallpaper & UI box sliders
@@ -1054,6 +1227,17 @@ function openStudioPanel() {
   });
 }
 
+function toggleStudioPanel() {
+  if (studio.panel && studio.panel.close) {
+    try {
+      studio.panel.close();
+    } catch (_) {}
+    studio.panel = null;
+  } else {
+    openStudioPanel();
+  }
+}
+
 let headerBtnRemover = null;
 function syncHeaderButton(show) {
   if (headerBtnRemover) {
@@ -1068,20 +1252,35 @@ function syncHeaderButton(show) {
         icon: "PaintPalette",
         label: T.headerBtnLabel,
         priority: 5,
-        onPress() {
-          if (studio.panel && studio.panel.close) {
-            try {
-              studio.panel.close();
-            } catch (_) {}
-            studio.panel = null;
-          } else {
-            openStudioPanel();
-          }
-        },
+        onPress: toggleStudioPanel,
       });
     } catch (err) {
       if (phoenix.log && phoenix.log.warn) {
         phoenix.log.warn("addHeaderButton skipped: " + String(err));
+      }
+    }
+  }
+}
+
+// 在左下角個人列（設定齒輪旁邊）也放一顆顯眼的外觀調色盤快捷鈕，不用記指令喔！
+let accountBtnRemover = null;
+function syncAccountButton(show) {
+  if (accountBtnRemover) {
+    try {
+      accountBtnRemover();
+    } catch (_) {}
+    accountBtnRemover = null;
+  }
+  if (show && phoenix.ui && phoenix.ui.addAccountButton) {
+    try {
+      accountBtnRemover = phoenix.ui.addAccountButton({
+        icon: "PaintPalette",
+        label: T.headerBtnLabel,
+        onPress: toggleStudioPanel,
+      });
+    } catch (err) {
+      if (phoenix.log && phoenix.log.warn) {
+        phoenix.log.warn("addAccountButton skipped: " + String(err));
       }
     }
   }
@@ -1105,15 +1304,6 @@ const settings = phoenix.settings.define({
       openStudioPanel();
     },
   },
-  showHeaderBtn: {
-    type: "switch",
-    title: T.setHeaderTitle,
-    description: T.setHeaderDesc,
-    default: true,
-    onChange(on) {
-      syncHeaderButton(Boolean(on));
-    },
-  },
   accentColor: {
     type: "color",
     title: T.setAccentTitle,
@@ -1123,6 +1313,21 @@ const settings = phoenix.settings.define({
       syncFromActiveTheme();
       applyAccentColor(val, true, false);
       refreshPanelFull();
+    },
+  },
+  colorCodeInput: {
+    type: "text",
+    title: T.setColorCodeTitle,
+    description: T.setColorCodeDesc,
+    default: "#f97316",
+    onChange(val) {
+      const parsed = normalizeHex(val);
+      if (!parsed) return;
+      syncFromActiveTheme();
+      if (parsed !== studio.hex) {
+        applyAccentColor(parsed, true, false);
+        refreshPanelFull();
+      }
     },
   },
   dimPercent: {
@@ -1181,6 +1386,24 @@ const settings = phoenix.settings.define({
       refreshPanelFull();
     },
   },
+  showAccountBtn: {
+    type: "switch",
+    title: T.setAccountTitle,
+    description: T.setAccountDesc,
+    default: true,
+    onChange(on) {
+      syncAccountButton(Boolean(on));
+    },
+  },
+  showHeaderBtn: {
+    type: "switch",
+    title: T.setHeaderTitle,
+    description: T.setHeaderDesc,
+    default: true,
+    onChange(on) {
+      syncHeaderButton(Boolean(on));
+    },
+  },
   clearThemeBtn: {
     type: "button",
     title: T.setClearTitle,
@@ -1226,6 +1449,7 @@ if (phoenix.native && typeof phoenix.native.load === "function") {
 }
 
 syncHeaderButton(Boolean(settings.showHeaderBtn));
+syncAccountButton(Boolean(settings.showAccountBtn));
 
 phoenix.commands.register({
   name: "bg",
