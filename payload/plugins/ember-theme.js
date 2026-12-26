@@ -640,6 +640,12 @@ async function pickWallpaperFlow() {
         const themeFile = st.slice(5).trim();
         if (themeFile && phoenix.themes && phoenix.themes.apply) {
           saveNoWallpaperLook(null);
+          // 套用新背景主題前先清掉無背景模式的插件 CSS，避免舊配色殘留疊加喔
+          if (phoenix.themes.setCss) {
+            try {
+              phoenix.themes.setCss("");
+            } catch (_) {}
+          }
           try {
             phoenix.themes.apply(themeFile);
             if (phoenix.ui && phoenix.ui.toast) {
@@ -675,6 +681,12 @@ async function pickWallpaperFlow() {
 
 function clearAppearance() {
   saveNoWallpaperLook(null);
+  // 同時清除 .theme.css 與無背景模式透過 setCss 注入的自訂配色，才不會殘留舊色調喔
+  if (phoenix.themes && phoenix.themes.setCss) {
+    try {
+      phoenix.themes.setCss("");
+    } catch (_) {}
+  }
   if (phoenix.themes && phoenix.themes.clear) {
     try {
       phoenix.themes.clear();
@@ -745,6 +757,11 @@ function buildPanelSections() {
         return;
       }
       saveNoWallpaperLook(null);
+      if (phoenix.themes && phoenix.themes.setCss) {
+        try {
+          phoenix.themes.setCss("");
+        } catch (_) {}
+      }
       try {
         phoenix.themes.apply(val);
         if (phoenix.ui && phoenix.ui.toast) phoenix.ui.toast(T.toastThemeOn + val);

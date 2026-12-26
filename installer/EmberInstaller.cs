@@ -25,6 +25,15 @@ namespace EmberInstaller
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
 
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr hWnd);
+
         [DllImport("kernel32.dll")]
         private static extern bool AttachConsole(int dwProcessId);
 
@@ -199,11 +208,30 @@ namespace EmberInstaller
                 return SelfTest.RenderPreview(args[1]);
             }
 
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
-            // 直接進入主視窗，不再多跳一層語言選擇視窗，操作更直覺喔
-            Application.Run(new InstallerForm(UiLang.ZhTW));
-            return 0;
+            // 單實例保護：避免開拓者不小心連點開啟兩個 Ember 視窗同時修改 Discord.exe 喔
+            bool createdNew;
+            using (var uiMutex = new Mutex(true, "Local\\EmberInstallerUi", out createdNew))
+            {
+                if (!createdNew)
+                {
+                    try
+                    {
+                        IntPtr existing = FindWindow(null, "Ember");
+                        if (existing != IntPtr.Zero)
+                        {
+                            ShowWindow(existing, 9); // SW_RESTORE
+                            SetForegroundWindow(existing);
+                        }
+                    }
+                    catch { }
+                    return 0;
+                }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                // 直接進入主視窗，不再多跳一層語言選擇視窗，操作更直覺喔
+                Application.Run(new InstallerForm(UiLang.ZhTW));
+                return 0;
+            }
         }
     }
 
@@ -2157,10 +2185,77 @@ namespace EmberInstaller
             return missing;
         }
 
+        public static List<string> GetDisabledThemePlugins(DiscordInstall install)
+        {
+            var disabledOut = new List<string>();
+            if (install == null) return disabledOut;
+            string pluginsJson = Path.Combine(install.SunbirdHome, "plugins.json");
+            if (!File.Exists(pluginsJson)) return disabledOut;
+            try
+            {
+                var doc = ParseJsonDict(File.ReadAllText(pluginsJson, Encoding.UTF8));
+                if (doc == null || !doc.ContainsKey("disabled")) return disabledOut;
+                var list = doc["disabled"] as System.Collections.ArrayList;
+                if (list == null) return disabledOut;
+                var required = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    "desktop-themes", "shader-background", "ember-theme"
+                };
+                foreach (object o in list)
+                {
+                    string name = Convert.ToString(o);
+                    if (!string.IsNullOrEmpty(name) && required.Contains(name))
+                    {
+                        disabledOut.Add(name);
+                    }
+                }
+            }
+            catch { }
+            return disabledOut;
+        }
+
+        // 若使用者不小心把主題相依插件關掉了，在上傳背景圖或自動修復時溫柔幫它重新啟用喔
+        public static void EnsurePluginsEnabled(DiscordInstall install, params string[] pluginNames)
+        {
+            if (install == null || pluginNames == null || pluginNames.Length == 0) return;
+            string pluginsJson = Path.Combine(install.SunbirdHome, "plugins.json");
+            if (!File.Exists(pluginsJson)) return;
+            try
+            {
+                var doc = ParseJsonDict(File.ReadAllText(pluginsJson, Encoding.UTF8));
+                if (doc == null || !doc.ContainsKey("disabled")) return;
+                var list = doc["disabled"] as System.Collections.ArrayList;
+                if (list == null || list.Count == 0) return;
+                var toEnable = new HashSet<string>(pluginNames, StringComparer.OrdinalIgnoreCase);
+                var kept = new System.Collections.ArrayList();
+                bool changed = false;
+                foreach (object o in list)
+                {
+                    string n = Convert.ToString(o);
+                    if (!string.IsNullOrEmpty(n) && toEnable.Contains(n))
+                    {
+                        changed = true;
+                    }
+                    else
+                    {
+                        kept.Add(o);
+                    }
+                }
+                if (changed)
+                {
+                    doc["disabled"] = kept;
+                    var ser = new JavaScriptSerializer();
+                    WriteUtf8NoBom(pluginsJson, ser.Serialize(doc) + "\n");
+                }
+            }
+            catch { }
+        }
+
         public static int EnsureThemeSupportInstalled(DiscordInstall install, UiLang lang, Action<int, string> report)
         {
             if (install == null) return 0;
             bool zh = (lang == UiLang.ZhTW);
+            EnsurePluginsEnabled(install, "desktop-themes", "shader-background", "ember-theme");
             var missing = GetMissingThemeComponents(install);
             if (missing.Count == 0) return 0;
 
@@ -2183,12 +2278,17 @@ namespace EmberInstaller
                 Dictionary<string, object> wasmCrcs = null;
                 try
                 {
+                    // 跟 Install() 保持一致：只有使用者的 Discord 比穩定版更新時才切 prerelease，避免版本錯配喔
                     string stablePin = TryReadPinnedWin64Version(AssetsBase);
-                    string prePin = TryReadPinnedWin64Version(AssetsBase + "/prerelease");
-                    if (!string.IsNullOrEmpty(prePin) &&
-                        (string.IsNullOrEmpty(stablePin) || CompareDottedVersion(prePin, stablePin) > 0))
+                    if (!string.IsNullOrEmpty(stablePin) &&
+                        !string.IsNullOrEmpty(install.Version) &&
+                        CompareDottedVersion(install.Version, stablePin) > 0)
                     {
-                        channelBase = AssetsBase + "/prerelease";
+                        string prePin = TryReadPinnedWin64Version(AssetsBase + "/prerelease");
+                        if (!string.IsNullOrEmpty(prePin) && CompareDottedVersion(prePin, stablePin) > 0)
+                        {
+                            channelBase = AssetsBase + "/prerelease";
+                        }
                     }
                     string versionRaw = null;
                     try { versionRaw = DownloadText(channelBase + "/version.json", 15000); }
@@ -2347,17 +2447,25 @@ namespace EmberInstaller
                     catch { }
                 }
 
-                // Check missing theme plugins if a theme is active
+                // Check missing or disabled theme plugins if a theme is active
                 string activeTheme = GetActiveThemeFile(install);
                 if (!string.IsNullOrEmpty(activeTheme))
                 {
                     var missing = GetMissingThemeComponents(install);
+                    var disabledTheme = GetDisabledThemePlugins(install);
                     if (missing.Count > 0)
                     {
                         hasAutoFixableIssues = true;
                         sb.AppendLine(zh
                             ? "[!] 背景主題缺少相依插件：" + string.Join(", ", missing.ToArray()) + "（可一鍵自動補齊！）"
                             : "[!] Active theme missing required plugins: " + string.Join(", ", missing.ToArray()) + " (auto-fixable!)");
+                    }
+                    else if (disabledTheme.Count > 0)
+                    {
+                        hasAutoFixableIssues = true;
+                        sb.AppendLine(zh
+                            ? "[!] 背景主題相依插件目前被停用：" + string.Join(", ", disabledTheme.ToArray()) + "（可一鍵自動重新啟用！）"
+                            : "[!] Active theme required plugins are disabled: " + string.Join(", ", disabledTheme.ToArray()) + " (auto-fixable!)");
                     }
                     else
                     {
@@ -2405,6 +2513,15 @@ namespace EmberInstaller
                     req.Timeout = 6000;
                     using (var resp = (HttpWebResponse)req.GetResponse()) { }
                 }
+                catch (WebException wex)
+                {
+                    var resp = wex.Response as HttpWebResponse;
+                    // 若代理伺服器或 CDN 拒絕 HEAD (405)，其實伺服器是有回應且可連線的喔
+                    if (resp == null || (int)resp.StatusCode != 405)
+                    {
+                        netOk = false;
+                    }
+                }
                 catch
                 {
                     netOk = false;
@@ -2437,9 +2554,10 @@ namespace EmberInstaller
                 }
                 catch { }
             }
-            // 3. Install any missing theme/background components if a theme is active
+            // 3. Install/re-enable any missing or disabled theme/background components if a theme is active
             if (!string.IsNullOrEmpty(GetActiveThemeFile(install)))
             {
+                EnsurePluginsEnabled(install, "desktop-themes", "shader-background", "ember-theme");
                 EnsureThemeSupportInstalled(install, lang, report);
             }
             // 4. Ensure persistent update/reboot auto-guard is installed
@@ -2451,9 +2569,9 @@ namespace EmberInstaller
 
         private static void WriteUtf8NoBom(string path, string content)
         {
-            string dir = Path.GetDirectoryName(path);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            File.WriteAllText(path, content, new UTF8Encoding(false));
+            // 改採原子替換寫入，就算 Discord 正在監看 themes.json 或 .theme.css 也絕不會讀到半截檔案喔
+            byte[] bytes = new UTF8Encoding(false).GetBytes(content ?? "");
+            ReplaceFileSafe(path, bytes);
         }
 
         private static Dictionary<string, object> ParseJsonDict(string json)
@@ -2706,6 +2824,13 @@ namespace EmberInstaller
             string activeThemeFile;
             if (choice.Kind == ThemeImportKind.ImageFile)
             {
+                var fi = new FileInfo(choice.FilePath);
+                if (fi.Length <= 0 || fi.Length > 64L * 1024 * 1024)
+                {
+                    throw new InvalidDataException(zh
+                        ? "背景圖片檔案為空或超過 64 MB 上限，請換一張圖片再試。"
+                        : "Image file is empty or exceeds the 64 MB limit.");
+                }
                 byte[] rawImg = File.ReadAllBytes(choice.FilePath);
                 string ext;
                 byte[] imgBytes = EnsurePngOrJpg(rawImg, out ext);
@@ -2715,8 +2840,9 @@ namespace EmberInstaller
                         ? "只支援 PNG、JPG/JPEG、BMP 或 GIF 格式的圖片檔。"
                         : "Only PNG, JPG/JPEG, BMP, or GIF image files are supported.");
                 }
-                string imgName = "custom-bg" + ext;
-                File.WriteAllBytes(Path.Combine(themesDir, imgName), imgBytes);
+                // 使用時間戳檔名並以原子替換寫入，避免更換新圖時 Discord 貼圖快取不刷新或留下舊圖檔喔
+                string imgName = "custom-bg-" + (DateTime.UtcNow.Ticks & 0xFFFFFFFFFFFFL) + ext;
+                ReplaceFileSafe(Path.Combine(themesDir, imgName), imgBytes);
 
                 string fileLabel = Path.GetFileNameWithoutExtension(choice.FilePath);
                 string displayName = zh
@@ -2733,6 +2859,19 @@ namespace EmberInstaller
                 string css = BuildThemeFromTemplate(displayName, imgName, dimStr, panelStr, accentHex);
                 activeThemeFile = "CustomBackground.theme.css";
                 WriteUtf8NoBom(Path.Combine(themesDir, activeThemeFile), css);
+
+                // 新主題寫妥後再清理舊版 custom-bg* 圖檔，避免資料夾越積越多喔
+                try
+                {
+                    foreach (string oldImg in Directory.GetFiles(themesDir, "custom-bg*"))
+                    {
+                        if (!string.Equals(Path.GetFileName(oldImg), imgName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            try { File.Delete(oldImg); } catch { }
+                        }
+                    }
+                }
+                catch { }
             }
             else
             {
@@ -3183,10 +3322,10 @@ namespace EmberInstaller
                     }
                 }
 
-                // 繼續往後掃描同函式內是否再次把同一個 leaReg 寫入其他欄位並搭配原始長度（如 Search / tool_button tooltip）
+                // 繼續往後掃描同函式內是否再次把同一個 leaReg 寫入其他欄位並搭配原始長度（範圍擴大至 +8192B，涵蓋大型彈窗函式如 Edit Plugin / Close 按鈕喔！）
                 if (results.Count > 0)
                 {
-                    int reuseEnd = Math.Min(textMax - 12, leaOff + 1024);
+                    int reuseEnd = Math.Min(textMax - 12, leaOff + 8192);
                     for (int q = scanStart; q < reuseEnd; q++)
                     {
                         if (d[q] == 0xCC && d[q + 1] == 0xCC) break; // 函式結尾填充
@@ -4319,6 +4458,26 @@ namespace EmberInstaller
             public string Sha256;
         }
 
+        // 數值化比較引擎版本號，避免 "0.10.0" < "0.9.0" 或 "2026.10" < "2026.9" 的字串排序誤判喔
+        private static bool IsLoaderVersionBelow(string currentLoader, string minRequired)
+        {
+            if (string.IsNullOrWhiteSpace(currentLoader) || string.IsNullOrWhiteSpace(minRequired)) return false;
+            string a = currentLoader.Trim();
+            string b = minRequired.Trim();
+            int dashA = a.IndexOf('-'); if (dashA > 0) a = a.Substring(0, dashA);
+            int dashB = b.IndexOf('-'); if (dashB > 0) b = b.Substring(0, dashB);
+            string[] pa = a.Split('.');
+            string[] pb = b.Split('.');
+            long a0 = 0, b0 = 0;
+            if (!long.TryParse(pa[0], out a0) || !long.TryParse(pb[0], out b0))
+            {
+                return string.CompareOrdinal(a, b) < 0;
+            }
+            // 日期制（2026.x）與語意版號（0.x）分屬不同版本體系時不誤判跳過
+            if ((a0 >= 2000 && b0 < 100) || (b0 >= 2000 && a0 < 100)) return false;
+            return CompareDottedVersion(a, b) < 0;
+        }
+
         private static Dictionary<string, RegistryEntry> FetchRegistry(string loaderVersion)
         {
             var result = new Dictionary<string, RegistryEntry>(StringComparer.OrdinalIgnoreCase);
@@ -4332,7 +4491,7 @@ namespace EmberInstaller
                     if (doc == null || !doc.ContainsKey("plugins")) continue;
                     string globalMin = doc.ContainsKey("min-sunbird") ? Convert.ToString(doc["min-sunbird"]) : "";
                     bool hasValidLoader = !string.IsNullOrEmpty(loaderVersion) && !string.Equals(loaderVersion, "0", StringComparison.Ordinal);
-                    if (hasValidLoader && !string.IsNullOrEmpty(globalMin) && string.CompareOrdinal(loaderVersion, globalMin) < 0)
+                    if (hasValidLoader && IsLoaderVersionBelow(loaderVersion, globalMin))
                     {
                         continue;
                     }
@@ -4347,7 +4506,7 @@ namespace EmberInstaller
                         string sha = item.ContainsKey("sha256") ? Convert.ToString(item["sha256"]) : null;
                         string minSb = item.ContainsKey("min-sunbird") ? Convert.ToString(item["min-sunbird"]) : null;
                         if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(ver) || string.IsNullOrEmpty(sha)) continue;
-                        if (hasValidLoader && !string.IsNullOrEmpty(minSb) && string.CompareOrdinal(loaderVersion, minSb) < 0) continue;
+                        if (hasValidLoader && IsLoaderVersionBelow(loaderVersion, minSb)) continue;
 
                         if (!result.ContainsKey(name) || CompareSemver(ver, result[name].Version) > 0)
                         {
@@ -4446,7 +4605,7 @@ namespace EmberInstaller
             {
                 if (Directory.Exists(SunbirdBinDir))
                 {
-                    Directory.Delete(SunbirdBinDir, true);
+                    DeleteDirectoryRetry(SunbirdBinDir, 5, 150);
                 }
             }
             catch { }
@@ -4541,7 +4700,7 @@ namespace EmberInstaller
             string dllDest = Path.Combine(install.AppDir, "phoenix.dll");
             string dllOrig = Path.Combine(install.AppDir, "phoenix.dll.orig");
             string stampPath = Path.Combine(install.AppDir, "phxcord-version.txt");
-            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh5" : "en1");
+            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh6" : "en1");
             bool needDll = repair || !File.Exists(dllDest) ||
                 !File.Exists(stampPath) ||
                 !string.Equals(File.ReadAllText(stampPath).Trim(), desiredStamp, StringComparison.Ordinal);
@@ -4781,6 +4940,10 @@ namespace EmberInstaller
                     "{\n  \"disabled\": [],\n  \"enabled\": [],\n  \"settings\": {},\n  \"staff\": false,\n  \"remote_shell\": false\n}\n");
             }
 
+            if (needThemeSupport)
+            {
+                EnsurePluginsEnabled(install, "desktop-themes", "shader-background", "ember-theme");
+            }
             // 6. Import user's custom image or theme (ONLY if they picked one; existing themes are preserved untouched!)
             if (themeChoice != null && themeChoice.Kind != ThemeImportKind.None)
             {
@@ -5555,12 +5718,13 @@ namespace EmberInstaller
                         },
                         UiLang.ZhTW);
                     string outCss = File.ReadAllText(Path.Combine(tmpHome, "themes", active), Encoding.UTF8);
+                    string[] bgImgs = Directory.GetFiles(Path.Combine(tmpHome, "themes"), "custom-bg-*.png");
                     if (active != "CustomBackground.theme.css" ||
-                        !outCss.Contains("@image custom-bg.png") ||
+                        !outCss.Contains("@image custom-bg-") ||
                         !outCss.Contains("@param dim number 0.36") ||
                         !outCss.Contains("@param panel number 0.28") ||
                         !outCss.Contains("@param accent color #f472b6") ||
-                        !File.Exists(Path.Combine(tmpHome, "themes", "custom-bg.png")) ||
+                        bgImgs.Length != 1 ||
                         !File.Exists(Path.Combine(tmpHome, "themes.json")))
                     {
                         Console.Error.WriteLine("FAIL: image import sandbox verification");
@@ -6810,6 +6974,7 @@ namespace EmberInstaller
                     await Task.Run(delegate
                     {
                         appliedTheme = CoreEngine.ApplyVisualStudioLive(cur, choice, lang);
+                        CoreEngine.EnsurePluginsEnabled(cur, "desktop-themes", "shader-background", "ember-theme");
                         if (CoreEngine.GetMissingThemeComponents(cur).Count > 0)
                         {
                             CoreEngine.EnsureThemeSupportInstalled(cur, lang, delegate(int pct, string msg)
