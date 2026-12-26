@@ -124,7 +124,7 @@ const T = IS_EN
       toastThemeOn: "已切換：",
       toastWallpaperApplied: "已套用背景：",
       toastNativeNeeded:
-        "請先允許 ember-theme 執行原生選圖元件一次（點彈窗 Allow Native Code，或至 插件管理 → Ember 背景圖片與調色盤 允許）。",
+        "請先允許 ember-theme 執行原生元件一次（點彈窗 Allow Native Code，或至 插件管理 → Ember 背景圖片與調色盤 允許）。",
       toastLoadingPicker: "正在準備圖片上傳工具…",
       toastPickBusy: "選檔視窗已經開啟中。",
       toastPickFailed: "無法套用背景：",
@@ -172,6 +172,10 @@ function clamp(v, lo, hi) {
 }
 
 function normalizeHex(raw) {
+  // 防呆支援數值色碼（0xRRGGBB）與各種字串格式喔
+  if (typeof raw === "number" && Number.isFinite(raw)) {
+    return "#" + ((Math.round(raw) >>> 0) & 0xffffff).toString(16).padStart(6, "0");
+  }
   const s = String(raw || "").trim();
   if (!s) return null;
   // 支援 #RRGGBB、RRGGBB 與 3 碼簡寫 #RGB
@@ -453,6 +457,7 @@ const studio = {
   lastAppliedAccent: "",
   lastAppliedCss: "",
   lastAppliedNum: Object.create(null),
+  lastSyncMs: 0,
   lastCommitMs: 0,
   pendingAccent: null,
   pendingNums: Object.create(null),
@@ -492,6 +497,7 @@ function scheduleDeferredPanelRefresh() {
 }
 
 function syncFromActiveTheme() {
+  studio.lastSyncMs = Date.now();
   const list = phoenix.themes && phoenix.themes.list ? phoenix.themes.list() || [] : [];
   studio.cachedThemes = Array.isArray(list) ? list : [];
   const active = studio.cachedThemes.find((t) => t && t.active) || null;
@@ -566,6 +572,15 @@ function syncFromActiveTheme() {
     studio.hasTint = true;
     studio.tintPct = Math.round(clamp(pTint.value * 100, 0, 35));
     studio.lastAppliedNum.tint = Number((studio.tintPct / 100).toFixed(2));
+  }
+}
+
+function ensureFreshThemeCache() {
+  const now = Date.now();
+  if (now - studio.lastSyncMs > 1500) {
+    syncFromActiveTheme();
+  } else {
+    studio.lastSyncMs = now;
   }
 }
 
@@ -702,12 +717,13 @@ async function pickWallpaperFlow() {
     if (phoenix.ui && phoenix.ui.toast) phoenix.ui.toast(T.toastPickBusy);
     return;
   }
-  const libId = await ensureWallpaperNative(false);
-  if (typeof libId !== "number") return;
-
+  // 在 await 載入原生 DLL 之前就先上鎖，避免連點兩下同時開出兩個選檔視窗喔！
   nativeState.picking = true;
   refreshPanelFull();
   try {
+    const libId = await ensureWallpaperNative(false);
+    if (typeof libId !== "number") return;
+
     const payload = JSON.stringify({
       accent: studio.hex,
       dim: (studio.dimPct / 100).toFixed(2),
@@ -790,13 +806,14 @@ async function pickColorWheelFlow() {
     }
     return;
   }
-  const libId = await ensureWallpaperNative(false);
-  if (typeof libId !== "number") return;
-
-  const origHex = studio.hex;
+  // 同樣在 await 前先上鎖，避免首次下載原生元件時連點重複觸發喔
   nativeState.pickingColor = true;
   refreshPanelFull();
+  const origHex = studio.hex;
   try {
+    const libId = await ensureWallpaperNative(false);
+    if (typeof libId !== "number") return;
+
     const payload = JSON.stringify({
       hex: studio.hex,
       lang: IS_EN ? "en" : "zh",
@@ -1311,9 +1328,12 @@ const settings = phoenix.settings.define({
     description: T.setAccentDesc,
     default: studio.hex,
     onChange(val) {
-      syncFromActiveTheme();
-      applyAccentColor(val, true, false);
-      refreshPanelFull();
+      const parsed = normalizeHex(val);
+      if (!parsed || parsed === studio.hex) return;
+      ensureFreshThemeCache();
+      // 拖曳設定彈窗內的 2D 調色盤時改走節流管線且不狂刷通知，滑起來超順喔！
+      studio.pendingAccent = parsed;
+      scheduleSlideCommit();
     },
   },
   colorCodeInput: {
@@ -1347,10 +1367,12 @@ const settings = phoenix.settings.define({
     step: 1,
     default: studio.dimPct,
     onChange(val) {
-      syncFromActiveTheme();
-      studio.dimPct = Math.round(val);
-      applyNumericParam("dim", studio.dimPct / 100, false, false);
-      refreshPanelFull();
+      const next = Math.round(clamp(val, 10, 85));
+      if (next === studio.dimPct) return;
+      ensureFreshThemeCache();
+      studio.dimPct = next;
+      studio.pendingNums.dim = studio.dimPct / 100;
+      scheduleSlideCommit();
     },
   },
   panelPercent: {
@@ -1361,10 +1383,12 @@ const settings = phoenix.settings.define({
     step: 1,
     default: studio.panelPct,
     onChange(val) {
-      syncFromActiveTheme();
-      studio.panelPct = Math.round(val);
-      applyNumericParam("panel", studio.panelPct / 100, false, false);
-      refreshPanelFull();
+      const next = Math.round(clamp(val, 0, 85));
+      if (next === studio.panelPct) return;
+      ensureFreshThemeCache();
+      studio.panelPct = next;
+      studio.pendingNums.panel = studio.panelPct / 100;
+      scheduleSlideCommit();
     },
   },
   glowPercent: {
@@ -1375,10 +1399,12 @@ const settings = phoenix.settings.define({
     step: 1,
     default: studio.glowPct,
     onChange(val) {
-      syncFromActiveTheme();
-      studio.glowPct = Math.round(val);
-      applyNumericParam("glow", studio.glowPct / 100, false, false);
-      refreshPanelFull();
+      const next = Math.round(clamp(val, 0, 30));
+      if (next === studio.glowPct) return;
+      ensureFreshThemeCache();
+      studio.glowPct = next;
+      studio.pendingNums.glow = studio.glowPct / 100;
+      scheduleSlideCommit();
     },
   },
   tintPercent: {
@@ -1389,10 +1415,12 @@ const settings = phoenix.settings.define({
     step: 1,
     default: studio.tintPct,
     onChange(val) {
-      syncFromActiveTheme();
-      studio.tintPct = Math.round(val);
-      applyNumericParam("tint", studio.tintPct / 100, false, false);
-      refreshPanelFull();
+      const next = Math.round(clamp(val, 0, 35));
+      if (next === studio.tintPct) return;
+      ensureFreshThemeCache();
+      studio.tintPct = next;
+      studio.pendingNums.tint = studio.tintPct / 100;
+      scheduleSlideCommit();
     },
   },
   pickWallpaperBtn: {

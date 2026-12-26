@@ -5992,9 +5992,11 @@ namespace EmberInstaller
             //    users pick any plugins themselves inside Discord's Plugin Catalog)
             var preset = LoadPreset();
             bool hasExistingTheme = !string.IsNullOrEmpty(GetActiveThemeFile(install));
+            bool hasExistingEmberJs = File.Exists(Path.Combine(pluginsDir, "ember-theme.js"));
             bool needThemeSupport = installPlugins ||
                 (themeChoice != null && themeChoice.Kind != ThemeImportKind.None) ||
-                hasExistingTheme;
+                hasExistingTheme ||
+                hasExistingEmberJs;
             var toInstallWasm = new List<PresetPlugin>();
             if (needThemeSupport)
             {
