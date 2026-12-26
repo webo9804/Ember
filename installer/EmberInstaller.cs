@@ -186,16 +186,8 @@ namespace EmberInstaller
 
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            UiLang chosenLang = UiLang.ZhTW;
-            using (var langDlg = new LanguagePickerForm())
-            {
-                if (langDlg.ShowDialog() != DialogResult.OK)
-                {
-                    return 0;
-                }
-                chosenLang = langDlg.SelectedLanguage;
-            }
-            Application.Run(new InstallerForm(chosenLang));
+            // 直接進入主視窗，不再多跳一層語言選擇視窗，操作更直覺喔
+            Application.Run(new InstallerForm(UiLang.ZhTW));
             return 0;
         }
     }
@@ -3929,7 +3921,7 @@ namespace EmberInstaller
             string dllDest = Path.Combine(install.AppDir, "phoenix.dll");
             string dllOrig = Path.Combine(install.AppDir, "phoenix.dll.orig");
             string stampPath = Path.Combine(install.AppDir, "phxcord-version.txt");
-            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh3" : "en1");
+            string desiredStamp = loaderVersion + "|ag1|safe1";
             bool needDll = repair || !File.Exists(dllDest) ||
                 !File.Exists(stampPath) ||
                 !string.Equals(File.ReadAllText(stampPath).Trim(), desiredStamp, StringComparison.Ordinal);
@@ -4006,12 +3998,7 @@ namespace EmberInstaller
                 // Prevent false-alarm "Sunbird - Patch Error (access_gate)" popup on Discord 2.0.101989+
                 NormalizeAccessGateHealthSeverity(dllBytes);
 
-                // Localize Discord's Settings UI inside phoenix.dll to Traditional Chinese when CN is selected
-                if (zh)
-                {
-                    int zhSites;
-                    dllBytes = LocalizePhoenixDllZh(dllBytes, out zhSites);
-                }
+                // 保持 phoenix.dll 原生結構不額外做二進位字串替換，避免設定頁閃退喔（/bg 與外觀工具仍維持繁體中文）
 
                 // Clear stale locator cache / unclean-starts marker on repair or when upstream core version changed
                 string prevStamp = File.Exists(stampPath) ? File.ReadAllText(stampPath).Trim() : "";
@@ -5365,7 +5352,7 @@ namespace EmberInstaller
         {
             _lang = initialLang;
             Text = "Ember";
-            ClientSize = new Size(560, 456);
+            ClientSize = new Size(500, 344);
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
@@ -5436,7 +5423,7 @@ namespace EmberInstaller
             _lblTitle = new Label
             {
                 Location = new Point(24, 16),
-                Size = new Size(406, 32),
+                Size = new Size(340, 30),
                 Font = new Font("Microsoft JhengHei UI", 16f, FontStyle.Bold),
                 ForeColor = TextPrimary,
                 UseMnemonic = false
@@ -5445,8 +5432,8 @@ namespace EmberInstaller
 
             _lblSubtitle = new Label
             {
-                Location = new Point(25, 50),
-                Size = new Size(406, 22),
+                Location = new Point(25, 48),
+                Size = new Size(350, 20),
                 Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Regular),
                 ForeColor = TextMuted,
                 UseMnemonic = false
@@ -5455,14 +5442,14 @@ namespace EmberInstaller
 
             _btnLang = new RoundedButton
             {
-                Location = new Point(442, 18),
-                Size = new Size(94, 32),
-                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
+                Location = new Point(386, 18),
+                Size = new Size(90, 30),
+                Font = new Font("Microsoft JhengHei UI", 8.8f, FontStyle.Bold),
                 ForeColor = AccentEmberHover,
                 NormalBack = Color.FromArgb(34, 27, 25),
                 HoverBack = Color.FromArgb(46, 34, 29),
                 BorderCol = Color.FromArgb(148, 82, 42),
-                CornerRadius = 15,
+                CornerRadius = 14,
                 DrawGlobe = true
             };
             _btnLang.Click += delegate
@@ -5472,36 +5459,37 @@ namespace EmberInstaller
             };
             Controls.Add(_btnLang);
 
-            // Card 1: Discord status
-            _cardStatus = CreateCard(24, 82, 512, 88);
+            // Card 1: Discord 自動偵測狀態
+            _cardStatus = CreateCard(24, 78, 452, 74);
             _lblStatusHeader = new Label
             {
-                Location = new Point(16, 10),
-                Size = new Size(320, 20),
-                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
+                Location = new Point(14, 10),
+                Size = new Size(320, 18),
+                Font = new Font("Microsoft JhengHei UI", 8.5f, FontStyle.Bold),
                 ForeColor = AccentEmberHover,
+                Visible = false,
                 UseMnemonic = false
             };
             _lblDiscordFound = new Label
             {
-                Location = new Point(16, 33),
-                Size = new Size(376, 22),
-                Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Regular),
+                Location = new Point(16, 14),
+                Size = new Size(334, 22),
+                Font = new Font("Microsoft JhengHei UI", 9.8f, FontStyle.Bold),
                 ForeColor = TextPrimary,
                 UseMnemonic = false
             };
             _lblModState = new Label
             {
-                Location = new Point(16, 58),
-                Size = new Size(376, 22),
+                Location = new Point(16, 40),
+                Size = new Size(334, 20),
                 Font = new Font("Microsoft JhengHei UI", 8.8f, FontStyle.Regular),
                 ForeColor = TextMuted,
                 UseMnemonic = false
             };
             _cmbInstalls = new ComboBox
             {
-                Location = new Point(256, 31),
-                Size = new Size(134, 24),
+                Location = new Point(226, 12),
+                Size = new Size(124, 24),
                 DropDownStyle = ComboBoxStyle.DropDownList,
                 BackColor = BgDark,
                 ForeColor = TextPrimary,
@@ -5511,8 +5499,8 @@ namespace EmberInstaller
 
             _btnBrowseDiscord = new RoundedButton
             {
-                Location = new Point(400, 28),
-                Size = new Size(96, 30),
+                Location = new Point(358, 21),
+                Size = new Size(80, 32),
                 Font = new Font("Microsoft JhengHei UI", 8.5f, FontStyle.Bold),
                 ForeColor = TextPrimary,
                 NormalBack = Color.FromArgb(36, 42, 54),
@@ -5529,62 +5517,45 @@ namespace EmberInstaller
             _cardStatus.Controls.Add(_btnBrowseDiscord);
             Controls.Add(_cardStatus);
 
-            // Card 2: In-Discord Appearance Studio option (all wallpaper/color controls live inside Discord!)
-            _cardOptions = CreateCard(24, 180, 512, 82);
-            _lblOptionsHeader = new Label
-            {
-                Location = new Point(16, 10),
-                Size = new Size(480, 20),
-                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Bold),
-                ForeColor = AccentEmberHover,
-                UseMnemonic = false
-            };
+            // 簡潔單行選項：內建背景與調色盤工具
+            _cardOptions = new Panel { Visible = false };
+            _lblOptionsHeader = new Label { Visible = false };
+            _lblOptionsHint = new Label { Visible = false };
             _chkPlugins = new CheckBox
             {
-                Location = new Point(18, 33),
-                Size = new Size(480, 22),
+                Location = new Point(26, 166),
+                Size = new Size(450, 22),
                 Checked = true,
                 ForeColor = TextPrimary,
-                BackColor = CardBg,
+                BackColor = BgDark,
                 UseMnemonic = false
             };
-            _lblOptionsHint = new Label
-            {
-                Location = new Point(36, 56),
-                Size = new Size(462, 18),
-                Font = new Font("Microsoft JhengHei UI", 8.3f, FontStyle.Regular),
-                ForeColor = TextMuted,
-                UseMnemonic = false
-            };
-            _cardOptions.Controls.Add(_lblOptionsHeader);
-            _cardOptions.Controls.Add(_chkPlugins);
-            _cardOptions.Controls.Add(_lblOptionsHint);
-            Controls.Add(_cardOptions);
+            Controls.Add(_chkPlugins);
 
-            // Progress Bar + Status
+            // 進度條與狀態提示
             _progress = new FlatProgressBar
             {
-                Location = new Point(24, 274),
-                Size = new Size(512, 8),
+                Location = new Point(24, 200),
+                Size = new Size(452, 8),
                 Value = 0
             };
             Controls.Add(_progress);
 
             _lblProgressText = new Label
             {
-                Location = new Point(24, 288),
-                Size = new Size(512, 22),
-                Font = new Font("Microsoft JhengHei UI", 9f, FontStyle.Regular),
+                Location = new Point(24, 214),
+                Size = new Size(452, 20),
+                Font = new Font("Microsoft JhengHei UI", 8.8f, FontStyle.Regular),
                 ForeColor = TextMuted,
                 UseMnemonic = false
             };
             Controls.Add(_lblProgressText);
 
-            // Main Action Buttons
+            // 主要操作列（精簡為 3 顆清楚的按鈕）
             _btnInstall = new RoundedButton
             {
-                Location = new Point(24, 316),
-                Size = new Size(216, 44),
+                Location = new Point(24, 246),
+                Size = new Size(214, 42),
                 Font = new Font("Microsoft JhengHei UI", 10.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(20, 14, 10),
                 NormalBack = AccentEmber,
@@ -5592,27 +5563,33 @@ namespace EmberInstaller
                 BorderCol = AccentEmber,
                 CornerRadius = 10
             };
-            _btnInstall.Click += delegate { RunInstall(false); };
+            _btnInstall.Click += delegate
+            {
+                bool alreadyInstalled = CoreEngine.IsInstalled(SelectedInstall());
+                RunInstall(alreadyInstalled);
+            };
             Controls.Add(_btnInstall);
 
-            _btnRepair = new RoundedButton
+            _btnRepair = new RoundedButton { Visible = false };
+
+            _btnLaunch = new RoundedButton
             {
-                Location = new Point(250, 316),
-                Size = new Size(138, 44),
+                Location = new Point(248, 246),
+                Size = new Size(124, 42),
                 Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Bold),
-                ForeColor = TextPrimary,
-                NormalBack = Color.FromArgb(38, 44, 56),
-                HoverBack = Color.FromArgb(50, 58, 74),
-                BorderCol = Color.FromArgb(66, 76, 94),
+                ForeColor = AccentEmberHover,
+                NormalBack = Color.FromArgb(34, 27, 25),
+                HoverBack = Color.FromArgb(46, 34, 29),
+                BorderCol = Color.FromArgb(148, 82, 42),
                 CornerRadius = 10
             };
-            _btnRepair.Click += delegate { RunInstall(true); };
-            Controls.Add(_btnRepair);
+            _btnLaunch.Click += delegate { LaunchDiscord(); };
+            Controls.Add(_btnLaunch);
 
             _btnUninstall = new RoundedButton
             {
-                Location = new Point(398, 316),
-                Size = new Size(138, 44),
+                Location = new Point(382, 246),
+                Size = new Size(94, 42),
                 Font = new Font("Microsoft JhengHei UI", 9.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(255, 168, 178),
                 NormalBack = Color.FromArgb(56, 30, 36),
@@ -5623,27 +5600,12 @@ namespace EmberInstaller
             _btnUninstall.Click += delegate { RunUninstall(); };
             Controls.Add(_btnUninstall);
 
-            // Launch Button
-            _btnLaunch = new RoundedButton
-            {
-                Location = new Point(24, 370),
-                Size = new Size(512, 42),
-                Font = new Font("Microsoft JhengHei UI", 10f, FontStyle.Bold),
-                ForeColor = AccentEmberHover,
-                NormalBack = Color.FromArgb(34, 27, 25),
-                HoverBack = Color.FromArgb(46, 34, 29),
-                BorderCol = Color.FromArgb(148, 82, 42),
-                CornerRadius = 10
-            };
-            _btnLaunch.Click += delegate { LaunchDiscord(); };
-            Controls.Add(_btnLaunch);
-
-            // Footer
+            // 底部提示與連結
             _lblFooterTip = new Label
             {
-                Location = new Point(24, 422),
-                Size = new Size(340, 22),
-                Font = new Font("Microsoft JhengHei UI", 8.5f, FontStyle.Regular),
+                Location = new Point(24, 306),
+                Size = new Size(288, 20),
+                Font = new Font("Microsoft JhengHei UI", 8.3f, FontStyle.Regular),
                 ForeColor = TextMuted,
                 UseMnemonic = false
             };
@@ -5651,26 +5613,26 @@ namespace EmberInstaller
 
             _lnkDiagnose = new LinkLabel
             {
-                Location = new Point(366, 422),
-                Size = new Size(76, 22),
+                Location = new Point(314, 306),
+                Size = new Size(76, 20),
                 TextAlign = ContentAlignment.MiddleRight,
                 LinkColor = AccentEmberHover,
                 ActiveLinkColor = AccentEmber,
                 VisitedLinkColor = AccentEmberHover,
-                Font = new Font("Microsoft JhengHei UI", 8.5f, FontStyle.Regular)
+                Font = new Font("Microsoft JhengHei UI", 8.3f, FontStyle.Regular)
             };
             _lnkDiagnose.LinkClicked += delegate { RunDiagnosticsDialog(); };
             Controls.Add(_lnkDiagnose);
 
             _lnkOpenFolder = new LinkLabel
             {
-                Location = new Point(446, 422),
-                Size = new Size(92, 22),
+                Location = new Point(394, 306),
+                Size = new Size(82, 20),
                 TextAlign = ContentAlignment.MiddleRight,
                 LinkColor = AccentEmberHover,
                 ActiveLinkColor = AccentEmber,
                 VisitedLinkColor = AccentEmberHover,
-                Font = new Font("Microsoft JhengHei UI", 8.5f, FontStyle.Regular)
+                Font = new Font("Microsoft JhengHei UI", 8.3f, FontStyle.Regular)
             };
             _lnkOpenFolder.LinkClicked += delegate
             {
@@ -5854,29 +5816,22 @@ namespace EmberInstaller
             Text = "Ember";
             _lblTitle.Text = "Ember";
             _lblSubtitle.Text = zh
-                ? "Discord Phoenix 插件安裝器（安裝後所有設定皆在 Discord 內操作）"
-                : "Discord Phoenix installer (all controls live inside Discord)";
+                ? "Discord Phoenix 一鍵外掛安裝器"
+                : "Discord Phoenix one-click installer";
             _btnLang.Text = zh ? "中文" : "EN";
 
-            _lblStatusHeader.Text = "Discord";
-            _lblOptionsHeader.Text = zh ? "Discord 內建外觀工具" : "In-Discord Appearance Studio";
             _chkPlugins.Text = zh
-                ? "啟用內建背景選圖與調色盤（/bg、/wallpaper；不預裝其他插件）"
-                : "Enable in-Discord wallpaper picker & color studio (/bg, /wallpaper)";
-            _lblOptionsHint.Text = zh
-                ? "裝完即可關閉此視窗，背景圖、調色盤與插件商店全部在 Discord 裡操作。"
-                : "Pick wallpapers, colors & plugins in Discord — no need to reopen Ember.exe.";
+                ? "安裝內建背景與調色盤工具（/bg、/wallpaper）"
+                : "Install wallpaper picker & color studio (/bg, /wallpaper)";
 
-            _btnInstall.Text = zh ? "安裝 / 更新" : "Install / Update";
-            _btnRepair.Text = zh ? "修復" : "Repair";
             _btnUninstall.Text = zh ? "移除" : "Uninstall";
             _btnLaunch.Text = zh ? "開啟 Discord" : "Launch Discord";
-            _btnBrowseDiscord.Text = zh ? "手動選擇…" : "Browse...";
+            _btnBrowseDiscord.Text = zh ? "選擇…" : "Browse...";
             _lnkDiagnose.Text = zh ? "疑難排解" : "Diagnose";
-            _lnkOpenFolder.Text = zh ? "設定資料夾" : "Open Folder";
+            _lnkOpenFolder.Text = zh ? "設定資料夾" : "Folder";
             _lblFooterTip.Text = zh
-                ? "於 Discord 頂部調色盤或 /bg 調整外觀，商店可自由裝插件。"
-                : "Use top palette icon or /bg inside Discord.";
+                ? "安裝後在 Discord 內用 /bg 或頂部調色盤換背景"
+                : "Use top palette icon or /bg inside Discord";
 
             if (!_busy && _progress.Value == 0)
             {
@@ -5894,17 +5849,17 @@ namespace EmberInstaller
             bool hasRemnant = CoreEngine.HasAnyRemnant(cur);
 
             // 多個安裝時縮短文字寬度，避免跟下拉選單重疊喔
-            _lblDiscordFound.Width = _cmbInstalls.Visible ? 234 : 376;
+            _lblDiscordFound.Width = _cmbInstalls.Visible ? 204 : 334;
             if (cur == null)
             {
                 bool hasClassic = CoreEngine.HasLegacyElectronDiscord();
                 _lblDiscordFound.Text = zh
                     ? (hasClassic ? "偵測到舊版 Discord（非 Phoenix）" : "找不到 Discord Phoenix")
-                    : (hasClassic ? "Legacy Electron Discord detected (not Phoenix)" : "Discord Phoenix not found");
+                    : (hasClassic ? "Legacy Discord detected (not Phoenix)" : "Discord Phoenix not found");
                 _lblDiscordFound.ForeColor = Color.FromArgb(255, 198, 112);
                 _lblModState.Text = zh
-                    ? (hasClassic ? "請先更新至新版 Phoenix，或點右側「手動選擇」" : "請先開啟過一次 Phoenix，或點右側「手動選擇」")
-                    : "Upgrade to Phoenix first, or click Browse on the right";
+                    ? (hasClassic ? "請更新至 Phoenix，或點右側「選擇…」" : "請先開啟一次 Phoenix，或點右側「選擇…」")
+                    : "Upgrade to Phoenix or click Browse";
                 _lblModState.ForeColor = TextMuted;
                 if (_toolTip != null) _toolTip.SetToolTip(_lblDiscordFound, "");
             }
@@ -5917,8 +5872,8 @@ namespace EmberInstaller
                 if (installed)
                 {
                     _lblModState.Text = zh
-                        ? "已安裝（正常開啟、Discord 更新與重開機自動保留）"
-                        : "Installed (persists across launches, updates & reboots)";
+                        ? "已安裝（自動保留，更新與重開機不失效）"
+                        : "Installed (persists across updates & reboots)";
                     _lblModState.ForeColor = AccentEmberHover;
                 }
                 else
@@ -5929,6 +5884,10 @@ namespace EmberInstaller
                     _lblModState.ForeColor = TextMuted;
                 }
             }
+
+            _btnInstall.Text = installed
+                ? (zh ? "更新 / 修復" : "Update / Repair")
+                : (zh ? "一鍵安裝" : "Install");
 
             bool canAct = !_busy && cur != null;
             _btnInstall.Enabled = canAct;
@@ -6011,16 +5970,16 @@ namespace EmberInstaller
 
                 bool hasPalette = wantAppearance || !string.IsNullOrEmpty(CoreEngine.GetActiveThemeFile(cur));
                 string doneMsg = zh
-                    ? "安裝完成！之後直接開啟 Discord 即可，不需再開 Ember.exe。\n\n" +
+                    ? "安裝完成！之後直接開啟 Discord 即可。\n\n" +
                       (hasPalette
-                          ? "• 頂部調色盤圖示或輸入 /bg、/wallpaper：直接在 Discord 內選擇背景圖片、調色盤與頻道框體透明度（首次請點一次 Allow Native Code）。\n"
+                          ? "• 頂部調色盤圖示或輸入 /bg、/wallpaper：在 Discord 內選背景圖、調色盤與框體透明度（首次請點一次 Allow Native Code）。\n"
                           : "") +
-                      "• 使用者設定 → Ember 設定 → 插件商店：自由挑選安裝任何插件。"
-                    : "Installation complete! Launch Discord normally — no need to reopen Ember.exe.\n\n" +
+                      "• 使用者設定 → Sunbird Settings：自由管理或安裝插件。"
+                    : "Installation complete! Launch Discord normally.\n\n" +
                       (hasPalette
-                          ? "• Top palette icon or /bg, /wallpaper: pick background images, colors & UI box opacity right inside Discord (click Allow Native Code once).\n"
+                          ? "• Top palette icon or /bg, /wallpaper: pick background images, colors & UI box opacity inside Discord (click Allow Native Code once).\n"
                           : "") +
-                      "• User Settings -> Sunbird -> Plugin Catalog: install any plugins you want.";
+                      "• User Settings -> Sunbird Settings: manage or install plugins.";
                 MessageBox.Show(this, doneMsg, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
