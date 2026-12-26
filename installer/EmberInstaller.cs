@@ -20,9 +20,9 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Ember")]
 [assembly: AssemblyDescription("Open-source Discord Phoenix plugin and appearance installer (EUPL-1.2)")]
-[assembly: AssemblyCompany("Ember Contributors")]
+[assembly: AssemblyCompany("BoBo")]
 [assembly: AssemblyProduct("Ember for Discord Phoenix")]
-[assembly: AssemblyCopyright("Copyright (c) 2026 Ember Contributors")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 BoBo")]
 [assembly: AssemblyVersion("2.3.11.0")]
 [assembly: AssemblyFileVersion("2.3.11.0")]
 [assembly: AssemblyInformationalVersion("2.3.11")]
