@@ -1,5 +1,5 @@
 // @description {{DESC:Ember 內建背景圖片上傳與外觀調色盤：在 Discord 內直接上傳本機背景圖片（PNG/JPG/BMP）、調色盤、背景暗度與頻道框體（/bg、/wallpaper）|Ember Appearance: in-Discord wallpaper image uploader, color palette, dimness & UI box opacity (/bg, /wallpaper)}}
-// @version 2.3.11
+// @version 2.3.12
 // @author Ember
 // @permissions native
 
@@ -7,7 +7,7 @@ const EMBER_LANG = "{{LANG}}";
 const IS_EN = EMBER_LANG === "en";
 
 const WALLPAPER_DLL_URL =
-  "https://github.com/webo9804/Ember/releases/download/v2.3.11/ember-wallpaper-windows-x86_64.dll";
+  "https://github.com/webo9804/Ember/releases/download/v2.3.12/ember-wallpaper-windows-x86_64.dll";
 const WALLPAPER_DLL_SHA256 =
   "7aba22b530ac5e29800a034cb74a0e2d28db9ab89a33cb06ac6e3c8a1c788fcf";
 
@@ -48,7 +48,7 @@ const T = IS_EN
       toastThemeOn: "Theme: ",
       toastWallpaperApplied: "Background updated: ",
       toastNativeNeeded:
-        "Allow Native Code for ember-theme once (Plugins -> ember-theme) to pick images inside Discord.",
+        "Please click 'Allow Native Code' in the popup. If you dismissed or don't see it, restart Discord (or click Reload All in Settings) and click Upload Background again. (/bg HSL sliders and Ember.exe Upload work without this permission.)",
       toastLoadingPicker: "Preparing image picker...",
       toastPickBusy: "File dialog is already open.",
       toastPickFailed: "Could not apply background: ",
@@ -124,7 +124,7 @@ const T = IS_EN
       toastThemeOn: "已切換：",
       toastWallpaperApplied: "已套用背景：",
       toastNativeNeeded:
-        "請先允許 ember-theme 執行原生元件一次（點彈窗 Allow Native Code，或至 插件管理 → Ember 背景圖片與調色盤 允許）。",
+        "請在彈出的「Allow Native Code」視窗點允許；若剛才按掉或沒看到，請重開 Discord（或到 Ember 設定點「全部重載」）後再點一次「上傳背景」喔！（/bg 的 HSL 滑桿與 Ember.exe「上傳圖片…」免此權限也能直接用）",
       toastLoadingPicker: "正在準備圖片上傳工具…",
       toastPickBusy: "選檔視窗已經開啟中。",
       toastPickFailed: "無法套用背景：",
@@ -1514,10 +1514,7 @@ if (!studio.activeId) {
   }
 }
 
-// Preload native wallpaper picker once user has granted native permission so its hash pins automatically
-if (phoenix.native && typeof phoenix.native.load === "function") {
-  void ensureWallpaperNative(true);
-}
+// 不在 Discord 啟動時偷跑預載原生 DLL，等使用者真正點擊「上傳背景」或「全彩調色盤」時才跳出 Allow Native Code 授權視窗，避免誤按取消喔！
 
 // 重載插件時乾淨釋放浮動面板，絕不殘留重複監聽或記憶體洩漏喔
 if (typeof phoenix.onUnload === "function") {

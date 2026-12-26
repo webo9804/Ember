@@ -23,9 +23,9 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("BoBo")]
 [assembly: AssemblyProduct("Ember for Discord Phoenix")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 BoBo")]
-[assembly: AssemblyVersion("2.3.11.0")]
-[assembly: AssemblyFileVersion("2.3.11.0")]
-[assembly: AssemblyInformationalVersion("2.3.11")]
+[assembly: AssemblyVersion("2.3.12.0")]
+[assembly: AssemblyFileVersion("2.3.12.0")]
+[assembly: AssemblyInformationalVersion("2.3.12")]
 [assembly: ComVisible(false)]
 
 namespace EmberInstaller
@@ -3919,7 +3919,7 @@ namespace EmberInstaller
             return false;
         }
 
-        // 英文版也一併套用上游 hosted::slider::state_new 4 參數修補，避免在 Discord 2.0.102170+ 點開任何含滑桿設定視窗就閃退喔！
+        // 英文版也一併套用 hosted::slider::state_new 4 參數閃退修補與 Sunbird → Ember 品牌改名（保留內部定位器不動，雙語都能穩跑喔！）
         public static byte[] PatchPhoenixDllSliderCompat(byte[] origBytes, out bool patched)
         {
             patched = false;
@@ -3933,24 +3933,33 @@ namespace EmberInstaller
             int optOff = pe + 24;
             if (optSz < 112 || optOff + optSz > origBytes.Length) return origBytes;
             if (BitConverter.ToUInt16(origBytes, optOff) != 0x20B) return origBytes;
+            ulong imageBase = BitConverter.ToUInt64(origBytes, optOff + 24);
             uint secAlign = BitConverter.ToUInt32(origBytes, optOff + 32);
             uint fileAlign = BitConverter.ToUInt32(origBytes, optOff + 36);
             uint sizeOfHeaders = BitConverter.ToUInt32(origBytes, optOff + 60);
             int secOff = optOff + optSz;
             if (secOff + (nsec + 1) * 40 > (int)sizeOfHeaders) return origBytes;
-            for (int b = 0; b < 40; b++)
+            bool hasTwoSlots = (secOff + (nsec + 2) * 40 <= (int)sizeOfHeaders);
+            for (int b = 0; b < (hasTwoSlots ? 80 : 40); b++)
             {
-                if (origBytes[secOff + nsec * 40 + b] != 0) return origBytes;
+                if (origBytes[secOff + nsec * 40 + b] != 0)
+                {
+                    if (b < 40) return origBytes;
+                    hasTwoSlots = false;
+                    break;
+                }
             }
 
-            uint textVa = 0, textPtr = 0, textSize = 0, maxEndVa = 0;
+            uint textVa = 0, textPtr = 0, textSize = 0;
+            uint rdataVa = 0, rdataPtr = 0, rdataSize = 0;
+            uint maxEndVa = 0;
             for (int i = 0; i < nsec; i++)
             {
                 int o = secOff + i * 40;
                 int len = 0;
                 while (len < 8 && origBytes[o + len] != 0) len++;
                 string name = Encoding.ASCII.GetString(origBytes, o, len);
-                if (name == ".emberx") return origBytes;
+                if (name == ".ember" || name == ".emberx") return origBytes;
                 uint vs = BitConverter.ToUInt32(origBytes, o + 8);
                 uint va = BitConverter.ToUInt32(origBytes, o + 12);
                 uint rs = BitConverter.ToUInt32(origBytes, o + 16);
@@ -3958,44 +3967,277 @@ namespace EmberInstaller
                 uint endVa = va + Math.Max(vs, rs);
                 if (endVa > maxEndVa) maxEndVa = endVa;
                 if (name == ".text") { textVa = va; textPtr = rp; textSize = rs; }
+                else if (name == ".rdata") { rdataVa = va; rdataPtr = rp; rdataSize = rs; }
             }
             if (textSize < 256) return origBytes;
 
             uint sliderCallRva, sliderSlotRva;
-            if (!TryFindSliderStateNewCallSite(origBytes, textVa, textPtr, textSize, out sliderCallRva, out sliderSlotRva))
-            {
-                return origBytes;
-            }
+            bool hasSliderFix = TryFindSliderStateNewCallSite(origBytes, textVa, textPtr, textSize, out sliderCallRva, out sliderSlotRva);
+            if (!hasSliderFix && !hasTwoSlots) return origBytes;
 
             byte[] work = (byte[])origBytes.Clone();
-            uint emberxVa = AlignUpU32(maxEndVa, secAlign);
-            // 9B 精簡跳板：補齊第 4 參數 r9 = r8（有效 &f32）再尾端跳轉至原 hosted::slider::state_new
-            byte[] shim = new byte[9];
-            shim[0] = 0x4D; shim[1] = 0x89; shim[2] = 0xC1; // mov r9, r8
-            shim[3] = 0xFF; shim[4] = 0x25;                 // jmp qword ptr [rip + disp32]
-            Array.Copy(BitConverter.GetBytes((int)((long)sliderSlotRva - (long)(emberxVa + 9u))), 0, shim, 5, 4);
+            var pool = new List<byte>(1024);
+            var internPool = new Dictionary<string, KeyValuePair<uint, int>>(StringComparer.Ordinal);
+            uint emberVa = AlignUpU32(maxEndVa, secAlign);
+            int brandSites = 0;
 
-            int callOff = (int)(textPtr + (sliderCallRva - textVa));
-            work[callOff] = 0xE8;
-            Array.Copy(BitConverter.GetBytes((int)((long)emberxVa - (long)(sliderCallRva + 5u))), 0, work, callOff + 1, 4);
-            work[callOff + 5] = 0x90;
+            if (hasTwoSlots && rdataSize >= 256)
+            {
+                var enMap = new KeyValuePair<string, string>[]
+                {
+                    new KeyValuePair<string, string>("Sunbird Settings", "Ember Settings"),
+                    new KeyValuePair<string, string>("Start Sunbird on login", "Start Ember on login"),
+                    new KeyValuePair<string, string>("Open Discord with Sunbird when you sign in to your computer.", "Open Discord with Ember when you sign in to your computer."),
+                    new KeyValuePair<string, string>("Open Discord in the system tray when Sunbird starts at Windows sign-in.", "Open Discord in the system tray when Ember starts at Windows sign-in."),
+                    new KeyValuePair<string, string>("Auto-update Sunbird on launch", "Auto-update Ember on launch"),
+                    new KeyValuePair<string, string>("Download the newest Sunbird loader each time the launcher starts Discord.", "Download the newest Ember loader each time the launcher starts Discord."),
+                    new KeyValuePair<string, string>("Download the newest Sunbird loader and update plugins each time the launcher starts Discord.", "Download the newest Ember loader and update plugins each time the launcher starts Discord."),
+                };
 
-            uint rawPtr = AlignUpU32((uint)work.Length, fileAlign);
-            uint rawSize = AlignUpU32((uint)shim.Length, fileAlign);
-            byte[] outBuf = new byte[rawPtr + rawSize];
+                var rvaCache = new Dictionary<string, List<uint>>(StringComparer.Ordinal);
+                Func<string, List<uint>> findRvas = delegate(string s)
+                {
+                    List<uint> cached;
+                    if (rvaCache.TryGetValue(s, out cached)) return cached;
+                    var rvas = new List<uint>();
+                    byte[] needle = Encoding.UTF8.GetBytes(s);
+                    if (needle.Length > 0)
+                    {
+                        byte first = needle[0];
+                        int rStart = (int)rdataPtr;
+                        int rLim = rStart + (int)rdataSize - needle.Length;
+                        int pos = rStart;
+                        while (pos <= rLim)
+                        {
+                            int idx = Array.IndexOf(origBytes, first, pos, rLim - pos + 1);
+                            if (idx < 0) break;
+                            bool ok = true;
+                            for (int j = 1; j < needle.Length; j++)
+                            {
+                                if (origBytes[idx + j] != needle[j]) { ok = false; break; }
+                            }
+                            if (ok) rvas.Add(rdataVa + (uint)(idx - rStart));
+                            pos = idx + 1;
+                        }
+                    }
+                    rvaCache[s] = rvas;
+                    return rvas;
+                };
+
+                var wantedRvas = new HashSet<uint>();
+                foreach (string k in new[] { "Sunbird", "Reload All" })
+                {
+                    foreach (uint r in findRvas(k)) wantedRvas.Add(r);
+                }
+                foreach (var kv in enMap)
+                {
+                    foreach (uint r in findRvas(kv.Key)) wantedRvas.Add(r);
+                }
+
+                var leaMap = new Dictionary<uint, List<uint>>(wantedRvas.Count);
+                uint rdataLo = rdataVa, rdataHi = rdataVa + rdataSize;
+                int textEndScan = (int)(textPtr + textSize) - 7;
+                uint textDelta = textVa - textPtr;
+                for (int f = (int)textPtr; f <= textEndScan; f++)
+                {
+                    byte b0 = origBytes[f];
+                    if ((b0 == 0x48 || b0 == 0x4C) && origBytes[f + 1] == 0x8D && (origBytes[f + 2] & 0xC7) == 0x05)
+                    {
+                        int disp = BitConverter.ToInt32(origBytes, f + 3);
+                        uint leaRva = (uint)f + textDelta;
+                        long target = (long)(leaRva + 7u) + disp;
+                        if (target >= rdataLo && target < rdataHi && wantedRvas.Contains((uint)target))
+                        {
+                            List<uint> list;
+                            if (!leaMap.TryGetValue((uint)target, out list))
+                            {
+                                list = new List<uint>(2);
+                                leaMap[(uint)target] = list;
+                            }
+                            list.Add(leaRva);
+                        }
+                    }
+                }
+
+                Func<string, KeyValuePair<uint, int>> addStr = delegate(string s)
+                {
+                    KeyValuePair<uint, int> existing;
+                    if (internPool.TryGetValue(s, out existing)) return existing;
+                    while ((pool.Count & 3) != 0) pool.Add(0);
+                    uint rva = emberVa + (uint)pool.Count;
+                    byte[] utf8 = Encoding.UTF8.GetBytes(s);
+                    pool.AddRange(utf8);
+                    pool.Add(0);
+                    var entry = new KeyValuePair<uint, int>(rva, utf8.Length);
+                    internPool[s] = entry;
+                    return entry;
+                };
+
+                int textMin = (int)textPtr;
+                int textMax = (int)(textPtr + textSize);
+                Action<uint, int, string> patchLeaAt = delegate(uint leaRva, int origLen, string repl)
+                {
+                    int lf = (int)(textPtr + (leaRva - textVa));
+                    var lenOffs = FindAllStrLenImmOffsets(work, lf, origLen, textMin, textMax);
+                    if (lenOffs.Count == 0) return;
+                    var z = addStr(repl);
+                    Array.Copy(BitConverter.GetBytes((int)((long)z.Key - (long)(leaRva + 7))), 0, work, lf + 3, 4);
+                    byte[] lenBytes = BitConverter.GetBytes(z.Value);
+                    for (int i = 0; i < lenOffs.Count; i++)
+                    {
+                        Array.Copy(lenBytes, 0, work, lenOffs[i], 4);
+                    }
+                    brandSites++;
+                };
+
+                uint anchorReloadAll = 0;
+                foreach (uint r in findRvas("Reload All"))
+                {
+                    if (leaMap.ContainsKey(r) && leaMap[r].Count > 0) { anchorReloadAll = leaMap[r][0]; break; }
+                }
+
+                // 1. Replace exact UI brand strings
+                foreach (var kv in enMap)
+                {
+                    foreach (uint r in findRvas(kv.Key))
+                    {
+                        if (!leaMap.ContainsKey(r)) continue;
+                        foreach (uint lr in leaMap[r])
+                        {
+                            patchLeaAt(lr, kv.Key.Length, kv.Value);
+                        }
+                    }
+                }
+
+                // 2. Replace scoped Settings header card "Sunbird" -> "Ember" (right before "Reload All", lea r8)
+                foreach (uint r in findRvas("Sunbird"))
+                {
+                    if (!leaMap.ContainsKey(r)) continue;
+                    foreach (uint lr in leaMap[r])
+                    {
+                        if (anchorReloadAll != 0 && lr < anchorReloadAll && (anchorReloadAll - lr) < 4096)
+                        {
+                            int lf = (int)(textPtr + (lr - textVa));
+                            if (work[lf] == 0x4C && ((work[lf + 2] >> 3) & 7) == 0)
+                            {
+                                patchLeaAt(lr, 7, "Ember");
+                            }
+                        }
+                    }
+                }
+
+                // 3. Replace Tab::title static pointer table ("Sunbird" -> "Ember")
+                for (uint off = 8; off + 40 <= rdataSize; off += 8)
+                {
+                    int f = (int)(rdataPtr + off);
+                    if (work[f - 8] != 7 || work[f - 6] != 14 || work[f - 5] != 7 || work[f - 4] != 7) continue;
+                    ulong p0 = BitConverter.ToUInt64(work, f);
+                    ulong p1 = BitConverter.ToUInt64(work, f + 8);
+                    ulong p2 = BitConverter.ToUInt64(work, f + 16);
+                    ulong p3 = BitConverter.ToUInt64(work, f + 24);
+                    ulong p4 = BitConverter.ToUInt64(work, f + 32);
+                    if (p1 != 0) continue;
+                    ulong lo = imageBase + rdataVa, hi = lo + rdataSize;
+                    if (p0 < lo || p0 >= hi || p2 < lo || p2 >= hi || p3 < lo || p3 >= hi || p4 < lo || p4 >= hi) continue;
+                    if (MatchesAsciiAt(work, (int)(rdataPtr + (uint)(p0 - lo)), "Plugins") &&
+                        MatchesAsciiAt(work, (int)(rdataPtr + (uint)(p2 - lo)), "Plugin Catalog") &&
+                        MatchesAsciiAt(work, (int)(rdataPtr + (uint)(p3 - lo)), "Sunbird") &&
+                        MatchesAsciiAt(work, (int)(rdataPtr + (uint)(p4 - lo)), "Updater"))
+                    {
+                        var zEmber = addStr("Ember");
+                        work[f - 5] = (byte)zEmber.Value;
+                        Array.Copy(BitConverter.GetBytes(imageBase + zEmber.Key), 0, work, f + 24, 8);
+                        brandSites++;
+                        break;
+                    }
+                }
+
+                // 4. Replace top title bar relative-offset table ("Sunbird" -> "Ember")
+                for (uint off = 8; off + 20 <= rdataSize; off += 8)
+                {
+                    int f = (int)(rdataPtr + off);
+                    if (work[f - 8] != 7 || work[f - 7] != 6 || work[f - 6] != 14 || work[f - 5] != 7 || work[f - 4] != 7 ||
+                        work[f - 3] != 0 || work[f - 2] != 0 || work[f - 1] != 0) continue;
+                    uint tableRva = rdataVa + off;
+                    long t0 = (long)tableRva + BitConverter.ToInt32(work, f + 0);
+                    long t1 = (long)tableRva + BitConverter.ToInt32(work, f + 4);
+                    long t2 = (long)tableRva + BitConverter.ToInt32(work, f + 8);
+                    long t3 = (long)tableRva + BitConverter.ToInt32(work, f + 12);
+                    long t4 = (long)tableRva + BitConverter.ToInt32(work, f + 16);
+                    if (t0 < rdataLo || t0 >= rdataHi || t1 < rdataLo || t1 >= rdataHi ||
+                        t2 < rdataLo || t2 >= rdataHi || t3 < rdataLo || t3 >= rdataHi ||
+                        t4 < rdataLo || t4 >= rdataHi) continue;
+                    if (MatchesAsciiAt(work, (int)(rdataPtr + (uint)(t0 - rdataVa)), "Plugins") &&
+                        MatchesAsciiAt(work, (int)(rdataPtr + (uint)(t1 - rdataVa)), "Themes") &&
+                        MatchesAsciiAt(work, (int)(rdataPtr + (uint)(t2 - rdataVa)), "Plugin Catalog") &&
+                        MatchesAsciiAt(work, (int)(rdataPtr + (uint)(t3 - rdataVa)), "Sunbird") &&
+                        MatchesAsciiAt(work, (int)(rdataPtr + (uint)(t4 - rdataVa)), "Updater"))
+                    {
+                        var zEmber = addStr("Ember");
+                        work[f - 5] = (byte)zEmber.Value;
+                        Array.Copy(BitConverter.GetBytes((int)((long)zEmber.Key - (long)tableRva)), 0, work, f + 12, 4);
+                        brandSites++;
+                        break;
+                    }
+                }
+            }
+
+            if (!hasSliderFix && brandSites == 0) return origBytes;
+
+            // Append optional `.ember` (EN rebrand strings) and optional `.emberx` (9B slider fix shim)
+            uint emberRawPtr = AlignUpU32((uint)work.Length, fileAlign);
+            uint emberRawSize = (pool.Count > 0) ? AlignUpU32((uint)pool.Count, fileAlign) : 0u;
+            uint emberxVa = (pool.Count > 0) ? AlignUpU32(emberVa + (uint)pool.Count, secAlign) : emberVa;
+            uint emberxRawPtr = emberRawPtr + emberRawSize;
+            byte[] shim = null;
+            if (hasSliderFix)
+            {
+                // 9B 精簡跳板：補齊第 4 參數 r9 = r8（有效 &f32）再尾端跳轉至原 hosted::slider::state_new
+                shim = new byte[9];
+                shim[0] = 0x4D; shim[1] = 0x89; shim[2] = 0xC1; // mov r9, r8
+                shim[3] = 0xFF; shim[4] = 0x25;                 // jmp qword ptr [rip + disp32]
+                Array.Copy(BitConverter.GetBytes((int)((long)sliderSlotRva - (long)(emberxVa + 9u))), 0, shim, 5, 4);
+
+                int callOff = (int)(textPtr + (sliderCallRva - textVa));
+                work[callOff] = 0xE8;
+                Array.Copy(BitConverter.GetBytes((int)((long)emberxVa - (long)(sliderCallRva + 5u))), 0, work, callOff + 1, 4);
+                work[callOff + 5] = 0x90;
+            }
+            uint emberxRawSize = (shim != null) ? AlignUpU32((uint)shim.Length, fileAlign) : 0u;
+            byte[] outBuf = new byte[emberxRawPtr + emberxRawSize];
             Array.Copy(work, 0, outBuf, 0, work.Length);
-            Array.Copy(shim, 0, outBuf, (int)rawPtr, shim.Length);
 
-            int newSecOff = secOff + nsec * 40;
-            Array.Copy(Encoding.ASCII.GetBytes(".emberx\0"), 0, outBuf, newSecOff, 8);
-            Array.Copy(BitConverter.GetBytes((uint)shim.Length), 0, outBuf, newSecOff + 8, 4);
-            Array.Copy(BitConverter.GetBytes(emberxVa), 0, outBuf, newSecOff + 12, 4);
-            Array.Copy(BitConverter.GetBytes(rawSize), 0, outBuf, newSecOff + 16, 4);
-            Array.Copy(BitConverter.GetBytes(rawPtr), 0, outBuf, newSecOff + 20, 4);
-            Array.Copy(BitConverter.GetBytes(0x60000020u), 0, outBuf, newSecOff + 36, 4);
+            int curSecIdx = nsec;
+            uint finalEndVa = maxEndVa;
+            if (pool.Count > 0)
+            {
+                pool.CopyTo(outBuf, (int)emberRawPtr);
+                int shOff = secOff + curSecIdx * 40;
+                Array.Copy(Encoding.ASCII.GetBytes(".ember\0\0"), 0, outBuf, shOff, 8);
+                Array.Copy(BitConverter.GetBytes((uint)pool.Count), 0, outBuf, shOff + 8, 4);
+                Array.Copy(BitConverter.GetBytes(emberVa), 0, outBuf, shOff + 12, 4);
+                Array.Copy(BitConverter.GetBytes(emberRawSize), 0, outBuf, shOff + 16, 4);
+                Array.Copy(BitConverter.GetBytes(emberRawPtr), 0, outBuf, shOff + 20, 4);
+                Array.Copy(BitConverter.GetBytes(0x40000040u), 0, outBuf, shOff + 36, 4);
+                curSecIdx++;
+                finalEndVa = emberVa + (uint)pool.Count;
+            }
+            if (shim != null)
+            {
+                Array.Copy(shim, 0, outBuf, (int)emberxRawPtr, shim.Length);
+                int shOff = secOff + curSecIdx * 40;
+                Array.Copy(Encoding.ASCII.GetBytes(".emberx\0"), 0, outBuf, shOff, 8);
+                Array.Copy(BitConverter.GetBytes((uint)shim.Length), 0, outBuf, shOff + 8, 4);
+                Array.Copy(BitConverter.GetBytes(emberxVa), 0, outBuf, shOff + 12, 4);
+                Array.Copy(BitConverter.GetBytes(emberxRawSize), 0, outBuf, shOff + 16, 4);
+                Array.Copy(BitConverter.GetBytes(emberxRawPtr), 0, outBuf, shOff + 20, 4);
+                Array.Copy(BitConverter.GetBytes(0x60000020u), 0, outBuf, shOff + 36, 4);
+                curSecIdx++;
+                finalEndVa = emberxVa + (uint)shim.Length;
+            }
 
-            Array.Copy(BitConverter.GetBytes((ushort)(nsec + 1)), 0, outBuf, pe + 6, 2);
-            Array.Copy(BitConverter.GetBytes(AlignUpU32(emberxVa + (uint)shim.Length, secAlign)), 0, outBuf, optOff + 56, 4);
+            Array.Copy(BitConverter.GetBytes((ushort)curSecIdx), 0, outBuf, pe + 6, 2);
+            Array.Copy(BitConverter.GetBytes(AlignUpU32(finalEndVa, secAlign)), 0, outBuf, optOff + 56, 4);
             outBuf[optOff + 64] = 0; outBuf[optOff + 65] = 0; outBuf[optOff + 66] = 0; outBuf[optOff + 67] = 0;
 
             patched = true;
@@ -5875,7 +6117,7 @@ namespace EmberInstaller
             string dllDest = Path.Combine(install.AppDir, "phoenix.dll");
             string dllOrig = Path.Combine(install.AppDir, "phoenix.dll.orig");
             string stampPath = Path.Combine(install.AppDir, "phxcord-version.txt");
-            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh8" : "en2");
+            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh8" : "en3");
             bool needDll = repair || !File.Exists(dllDest) ||
                 !File.Exists(stampPath) ||
                 !string.Equals(File.ReadAllText(stampPath).Trim(), desiredStamp, StringComparison.Ordinal);
@@ -7608,8 +7850,8 @@ namespace EmberInstaller
 
             _btnLang = new RoundedButton
             {
-                Location = new Point(386, 18),
-                Size = new Size(90, 30),
+                Location = new Point(370, 18),
+                Size = new Size(106, 30),
                 Font = new Font("Microsoft JhengHei UI", 8.8f, FontStyle.Bold),
                 ForeColor = AccentEmberHover,
                 NormalBack = Color.FromArgb(34, 27, 25),
@@ -8115,7 +8357,7 @@ namespace EmberInstaller
             _lblSubtitle.Text = zh
                 ? "Discord Phoenix 一鍵外掛安裝器"
                 : "Discord Phoenix one-click installer";
-            _btnLang.Text = zh ? "中文" : "EN";
+            _btnLang.Text = zh ? "切換 EN" : "切換中文";
 
             _chkPlugins.Text = zh
                 ? "安裝內建背景與調色盤工具（/bg、/wallpaper）"
@@ -8457,7 +8699,7 @@ namespace EmberInstaller
                       (hasPalette
                           ? "• Use /bg, /wallpaper, or Plugins -> ember-theme to pick background images, open the 2D color picker & adjust UI box opacity inside Discord (click Allow Native Code once).\n"
                           : "") +
-                      "• User Settings -> Sunbird Settings (Ember): manage or install plugins.";
+                      "• User Settings -> Ember Settings: manage or install plugins.";
                 MessageBox.Show(this, doneMsg, Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)

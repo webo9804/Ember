@@ -3,7 +3,7 @@
 Discord Phoenix（Rust 版）的一鍵插件安裝工具（支援**繁體中文 / English**）。
 安裝完成後即可關閉 `Ember.exe`，**所有背景選圖、調色盤、框體透明度與插件商店全部直接在 Discord 內部操作**，不需開任何額外視窗；重開機與 Discord 自動更新後也會持續生效。
 
-> 下載方式：前往右側 **[Releases](../../releases/latest)**，下載單一個 **`Ember.exe`**（或 **`Ember-v2.3.11-win-x64.zip`** 解壓後執行），免安裝額外環境（Windows 10 / 11 x64）。
+> 下載方式：前往右側 **[Releases](../../releases/latest)**，下載單一個 **`Ember.exe`**（或 **`Ember-v2.3.12-win-x64.zip`** 解壓後執行），免安裝額外環境（Windows 10 / 11 x64）。
 
 ---
 
@@ -44,8 +44,8 @@ Discord Phoenix（Rust 版）的一鍵插件安裝工具（支援**繁體中文 
 - Ember 僅支援 **Discord Phoenix（Rust 新版，資料夾為 `phoenix-2.0.xxxxxx`）**，不支援舊版 Electron Discord（`app-1.0.xxxx`；舊版請繼續使用 Vencord）。
 - 若已安裝 Discord Phoenix 但在自訂磁碟／路徑，請點擊安裝器內的 **選擇…** 指向 `Discord` 或 `phoenix-2.0.xxxxxx` 資料夾。
 
-### 3. 背景圖片沒有顯示，或點「選擇背景圖片」提示需要權限
-- **原生元件授權**：首次在 Discord 內使用背景渲染（`shader-background`）或內建選圖（`ember-theme`）時，須點選一次 **Allow Native Code** 確認；若先前誤按了 Not Now，可至 **使用者設定 → Ember 設定 → 插件管理** 找到對應插件重新允許。
+### 3. 背景圖片沒有顯示，或點「上傳背景」提示需要權限
+- **原生元件授權**：首次在 Discord 內點擊 **「上傳背景」** 或 **「全彩調色盤」** 時，才會跳出 **`Allow Native Code`** 確認視窗（不會在 Discord 啟動時亂跳）；點一次允許即可。若不小心按到取消或沒看到視窗，請**重開 Discord（或到 Ember 設定點「全部重載」）**後再點一次「上傳背景」即可重新授權。另外 `/bg` 的 HSL 滑桿、色碼輸入與 `Ember.exe` 的 **「上傳圖片…」** 不需要此權限也能直接使用。
 - **缺少背景相依元件**：點擊安裝器右下角 **疑難排解**，Ember 會自動偵測並補裝缺少的 `desktop-themes.wasm`、`shader-background.wasm` 與 `ember-theme.js`。
 
 ### 4. Discord 自動更新或重開機後會失效嗎？
