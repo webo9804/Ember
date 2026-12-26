@@ -809,6 +809,113 @@ namespace EmberInstaller
             "Discord.exe", "DiscordDevelopment.exe", "DiscordCanary.exe", "DiscordPTB.exe"
         };
 
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000u;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, StringBuilder lpExeName, ref int lpdwSize);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr hObject);
+
+        // 幫開拓者把資料夾路徑正規化，避免比對重複或斜線問題喔
+        private static string NormalizeDirPath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return null;
+            try
+            {
+                string trimmed = path.Trim().Trim('"');
+                if (string.IsNullOrEmpty(trimmed)) return null;
+                return Path.GetFullPath(trimmed).TrimEnd('\\', '/');
+            }
+            catch
+            {
+                return path.Trim().Trim('"').TrimEnd('\\', '/');
+            }
+        }
+
+        // 精準判斷路徑是否在目標資料夾下，避免 Discord 誤判成 DiscordCanary 呢
+        private static bool IsPathUnderDirectory(string path, string dir)
+        {
+            string normPath = NormalizeDirPath(path);
+            string normDir = NormalizeDirPath(dir);
+            if (string.IsNullOrEmpty(normPath) || string.IsNullOrEmpty(normDir)) return false;
+            if (string.Equals(normPath, normDir, StringComparison.OrdinalIgnoreCase)) return true;
+            return normPath.StartsWith(normDir + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // 安全讀取執行中行程的實際路徑，就算權限較高也不會靜默失敗喔
+        private static string TryGetProcessExecutablePath(Process process)
+        {
+            if (process == null) return null;
+            try
+            {
+                if (process.MainModule != null && !string.IsNullOrEmpty(process.MainModule.FileName))
+                {
+                    return process.MainModule.FileName;
+                }
+            }
+            catch { }
+
+            IntPtr handle = IntPtr.Zero;
+            try
+            {
+                handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process.Id);
+                if (handle != IntPtr.Zero)
+                {
+                    var sb = new StringBuilder(1024);
+                    int size = sb.Capacity;
+                    if (QueryFullProcessImageName(handle, 0, sb, ref size) && size > 0)
+                    {
+                        return sb.ToString(0, size);
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (handle != IntPtr.Zero) CloseHandle(handle);
+            }
+            return null;
+        }
+
+        // 依實際頻道取得啟動器路徑（支援 Stable / Canary / PTB / Development）
+        private static string GetChannelLauncherPath(DiscordInstall install)
+        {
+            if (install == null) return null;
+            string exeName = Path.GetFileName(install.ExePath);
+            if (!string.IsNullOrEmpty(install.SavedPath) && !string.IsNullOrEmpty(exeName))
+            {
+                string candidate = Path.Combine(install.SavedPath, exeName);
+                if (File.Exists(candidate)) return candidate;
+            }
+            if (!string.IsNullOrEmpty(install.SavedPath))
+            {
+                string fallback = Path.Combine(install.SavedPath, "Discord.exe");
+                if (File.Exists(fallback)) return fallback;
+            }
+            return install.ExePath;
+        }
+
+        // 從指令或圖示字串中取出 exe 檔案路徑
+        private static string ExtractExePathFromCommand(string cmd)
+        {
+            if (string.IsNullOrWhiteSpace(cmd)) return null;
+            string s = cmd.Trim();
+            if (s.StartsWith("\"", StringComparison.Ordinal))
+            {
+                int endQuote = s.IndexOf('"', 1);
+                if (endQuote > 1) return s.Substring(1, endQuote - 1).Trim();
+            }
+            int exeIdx = s.IndexOf(".exe", StringComparison.OrdinalIgnoreCase);
+            if (exeIdx > 0) return s.Substring(0, exeIdx + 4).Trim().Trim('"');
+            int commaIdx = s.IndexOf(',');
+            if (commaIdx > 0) return s.Substring(0, commaIdx).Trim().Trim('"');
+            return s.Trim('"');
+        }
+
         public static string Sha256Hex(byte[] bytes)
         {
             using (var sha = SHA256.Create())
@@ -913,17 +1020,24 @@ namespace EmberInstaller
         public static string ResolveSunbirdHome(string appDir, out string savedPath, out string iconPath)
         {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string dirName = Path.GetFileName(appDir.TrimEnd('\\', '/'));
-            string parent = Path.GetDirectoryName(appDir.TrimEnd('\\', '/'));
+            string cleanAppDir = appDir.TrimEnd('\\', '/');
+            string dirName = Path.GetFileName(cleanAppDir);
+            string parent = Path.GetDirectoryName(cleanAppDir);
 
             // Mirrors Sunbird crates/inject/src/channel.rs & crates/loader/src/lib.rs
-            if (!string.IsNullOrEmpty(parent) &&
-                TryParseBuildVersion(dirName) != null &&
-                File.Exists(Path.Combine(parent, "Update.exe")))
+            // 相容沒有舊版 Squirrel Update.exe 的全新 Discord Phoenix 安裝結構
+            bool hasRootMarker = !string.IsNullOrEmpty(parent) && (
+                File.Exists(Path.Combine(parent, "Update.exe")) ||
+                File.Exists(Path.Combine(parent, "updater_bootstrap.exe")) ||
+                File.Exists(Path.Combine(parent, "launcher_settings.toml")) ||
+                Directory.Exists(Path.Combine(parent, "phoenix")) ||
+                Directory.Exists(Path.Combine(parent, "install-state"))
+            );
+            if (hasRootMarker && TryParseBuildVersion(dirName) != null)
             {
                 savedPath = parent;
                 string appIco = Path.Combine(parent, "app.ico");
-                iconPath = File.Exists(appIco) ? appIco : Path.Combine(appDir, "Discord.exe");
+                iconPath = File.Exists(appIco) ? appIco : (FindPhoenixExe(cleanAppDir) ?? Path.Combine(cleanAppDir, "Discord.exe"));
 
                 string parentParent = Path.GetDirectoryName(parent);
                 string parentName = Path.GetFileName(parent);
@@ -932,8 +1046,8 @@ namespace EmberInstaller
                 return Path.Combine(dataDir, "sunbird");
             }
 
-            savedPath = appDir;
-            iconPath = FindPhoenixExe(appDir) ?? Path.Combine(appDir, "Discord.exe");
+            savedPath = cleanAppDir;
+            iconPath = FindPhoenixExe(cleanAppDir) ?? Path.Combine(cleanAppDir, "Discord.exe");
             return Path.Combine(local, "DiscordPhoenix", "sunbird");
         }
 
@@ -990,18 +1104,21 @@ namespace EmberInstaller
         private static string FindActivePhoenixBuildInRoot(string rootDir)
         {
             if (string.IsNullOrEmpty(rootDir) || !Directory.Exists(rootDir)) return null;
-            // 1. Prefer the exact active version recorded in install-state\phoenix.toml if present
+            // 1. Prefer the exact active version recorded in install-state\phoenix.toml (next first, then current)
             try
             {
                 string stateFile = Path.Combine(rootDir, "install-state", "phoenix.toml");
                 if (File.Exists(stateFile))
                 {
                     string txt = File.ReadAllText(stateFile, Encoding.UTF8);
-                    var m = Regex.Match(txt, @"(?:next|current)\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase);
-                    if (m.Success)
+                    foreach (string key in new[] { "next", "current" })
                     {
-                        string cand = Path.Combine(rootDir, "phoenix-" + m.Groups[1].Value.Trim());
-                        if (FindPhoenixExe(cand) != null) return cand;
+                        var m = Regex.Match(txt, @"\b" + key + @"\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase);
+                        if (m.Success)
+                        {
+                            string cand = Path.Combine(rootDir, "phoenix-" + m.Groups[1].Value.Trim());
+                            if (FindPhoenixExe(cand) != null) return cand;
+                        }
                     }
                 }
             }
@@ -1027,61 +1144,367 @@ namespace EmberInstaller
 
         public static DiscordInstall TryCreateInstallFromFolder(string selectedDir)
         {
-            if (string.IsNullOrEmpty(selectedDir) || !Directory.Exists(selectedDir)) return null;
-            var direct = BuildInstallEntry(selectedDir);
+            if (string.IsNullOrEmpty(selectedDir)) return null;
+            string dir = selectedDir.Trim().Trim('"');
+            if (File.Exists(dir)) dir = Path.GetDirectoryName(dir);
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return null;
+
+            var direct = BuildInstallEntry(dir);
             if (direct != null) return direct;
-            var appSub = BuildInstallEntry(Path.Combine(selectedDir, "app"));
+            var appSub = BuildInstallEntry(Path.Combine(dir, "app"));
             if (appSub != null) return appSub;
-            string newest = FindActivePhoenixBuildInRoot(selectedDir);
+            string newest = FindActivePhoenixBuildInRoot(dir);
             if (newest != null) return BuildInstallEntry(newest);
+            try
+            {
+                string parent = Path.GetDirectoryName(dir.TrimEnd('\\', '/'));
+                if (!string.IsNullOrEmpty(parent) && Directory.Exists(parent))
+                {
+                    string parentBuild = FindActivePhoenixBuildInRoot(parent);
+                    if (parentBuild != null) return BuildInstallEntry(parentBuild);
+                }
+            }
+            catch { }
             return null;
         }
 
         public static bool HasLegacyElectronDiscord()
         {
+            var roots = new List<string>();
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            foreach (string name in new[] { "Discord", "DiscordCanary", "DiscordPTB", "DiscordDevelopment" })
+            if (!string.IsNullOrEmpty(local)) roots.Add(local);
+            string commonApp = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            if (!string.IsNullOrEmpty(commonApp))
             {
-                string dir = Path.Combine(local, name);
-                if (!Directory.Exists(dir)) continue;
-                try
+                roots.Add(Path.Combine(commonApp, Environment.UserName));
+                roots.Add(commonApp);
+            }
+            foreach (string root in roots)
+            {
+                if (!Directory.Exists(root)) continue;
+                foreach (string name in new[] { "Discord", "DiscordCanary", "DiscordPTB", "DiscordDevelopment" })
                 {
-                    if (Directory.GetDirectories(dir, "app-*").Length > 0) return true;
+                    string dir = Path.Combine(root, name);
+                    if (!Directory.Exists(dir)) continue;
+                    try
+                    {
+                        if (Directory.GetDirectories(dir, "app-*").Length > 0) return true;
+                    }
+                    catch { }
                 }
-                catch { }
             }
             return false;
         }
 
+        // 多來源自動偵測 Discord Phoenix，讓開拓者打開就能直接安裝喔！
         public static List<DiscordInstall> DetectInstalls()
         {
             var found = new List<DiscordInstall>();
             var seenApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var runningApps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             Action<string> tryAdd = delegate(string appDir)
             {
-                if (string.IsNullOrEmpty(appDir) || seenApps.Contains(appDir)) return;
-                var entry = BuildInstallEntry(appDir);
+                string norm = NormalizeDirPath(appDir);
+                if (string.IsNullOrEmpty(norm) || seenApps.Contains(norm)) return;
+                var entry = BuildInstallEntry(norm);
                 if (entry == null) return;
-                seenApps.Add(appDir);
+                seenApps.Add(norm);
                 found.Add(entry);
             };
 
-            string[] roots = new[] { local, Path.Combine(local, "Programs") };
-            foreach (string root in roots)
+            Action<string> tryAddCandidateDir = delegate(string dir)
             {
-                if (!Directory.Exists(root)) continue;
+                string norm = NormalizeDirPath(dir);
+                if (string.IsNullOrEmpty(norm) || !Directory.Exists(norm)) return;
+                tryAdd(norm);
+                tryAdd(Path.Combine(norm, "app"));
+                string newestDir = FindActivePhoenixBuildInRoot(norm);
+                if (newestDir != null) tryAdd(newestDir);
+            };
+
+            Action<string> tryAddFromExePath = delegate(string exePath)
+            {
+                if (string.IsNullOrEmpty(exePath)) return;
+                try
+                {
+                    string dir = File.Exists(exePath)
+                        ? Path.GetDirectoryName(exePath)
+                        : (Directory.Exists(exePath) ? exePath : Path.GetDirectoryName(exePath));
+                    if (!string.IsNullOrEmpty(dir))
+                    {
+                        tryAddCandidateDir(dir);
+                        string parent = Path.GetDirectoryName(dir.TrimEnd('\\', '/'));
+                        if (!string.IsNullOrEmpty(parent)) tryAddCandidateDir(parent);
+                    }
+                }
+                catch { }
+            };
+
+            // 1. 優先檢查正在執行中的 Discord 行程（最快也最準確）
+            foreach (string procName in new[] { "Discord", "DiscordCanary", "DiscordPTB", "DiscordDevelopment" })
+            {
+                try
+                {
+                    foreach (var p in Process.GetProcessesByName(procName))
+                    {
+                        try
+                        {
+                            string exePath = TryGetProcessExecutablePath(p);
+                            if (!string.IsNullOrEmpty(exePath))
+                            {
+                                string exeDir = NormalizeDirPath(Path.GetDirectoryName(exePath));
+                                if (!string.IsNullOrEmpty(exeDir)) runningApps.Add(exeDir);
+                                tryAddFromExePath(exePath);
+                            }
+                        }
+                        catch { }
+                        finally { p.Dispose(); }
+                    }
+                }
+                catch { }
+            }
+
+            // 2. 檢查系統註冊表（discord:// 協定、開機自動啟動 Run、解除安裝清單 Uninstall）
+            string[] protoKeys = new[]
+            {
+                @"Software\Classes\discord\shell\open\command",
+                @"Software\Classes\discord-canary\shell\open\command",
+                @"Software\Classes\discord-ptb\shell\open\command",
+                @"Software\Classes\discord-development\shell\open\command"
+            };
+            RegistryKey[] hives = new[] { Registry.CurrentUser, Registry.LocalMachine };
+            foreach (var hive in hives)
+            {
+                foreach (string sub in protoKeys)
+                {
+                    try
+                    {
+                        using (var k = hive.OpenSubKey(sub, false))
+                        {
+                            if (k != null) tryAddFromExePath(ExtractExePathFromCommand(k.GetValue(null) as string));
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            try
+            {
+                using (var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false))
+                {
+                    if (runKey != null)
+                    {
+                        foreach (string valName in runKey.GetValueNames())
+                        {
+                            string val = runKey.GetValue(valName) as string;
+                            if (string.IsNullOrEmpty(val)) continue;
+                            if (valName.IndexOf("Discord", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                val.IndexOf("Discord", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                val.IndexOf("EmberAuto", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                tryAddFromExePath(ExtractExePathFromCommand(val));
+                                foreach (Match m in Regex.Matches(val, @"""([A-Za-z]:\\[^""]+)"""))
+                                {
+                                    string qp = m.Groups[1].Value;
+                                    if (Directory.Exists(qp)) tryAddCandidateDir(qp);
+                                    else tryAddFromExePath(qp);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            string[] uninstallRoots = new[]
+            {
+                @"Software\Microsoft\Windows\CurrentVersion\Uninstall",
+                @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+            };
+            foreach (var hive in hives)
+            {
+                foreach (string uRoot in uninstallRoots)
+                {
+                    try
+                    {
+                        using (var uKey = hive.OpenSubKey(uRoot, false))
+                        {
+                            if (uKey == null) continue;
+                            foreach (string subName in uKey.GetSubKeyNames())
+                            {
+                                try
+                                {
+                                    using (var entryKey = uKey.OpenSubKey(subName, false))
+                                    {
+                                        if (entryKey == null) continue;
+                                        string disp = entryKey.GetValue("DisplayName") as string;
+                                        if (subName.IndexOf("Discord", StringComparison.OrdinalIgnoreCase) < 0 &&
+                                            (string.IsNullOrEmpty(disp) || disp.IndexOf("Discord", StringComparison.OrdinalIgnoreCase) < 0))
+                                        {
+                                            continue;
+                                        }
+                                        string loc = entryKey.GetValue("InstallLocation") as string;
+                                        if (!string.IsNullOrEmpty(loc)) tryAddCandidateDir(loc);
+                                        string icon = entryKey.GetValue("DisplayIcon") as string;
+                                        if (!string.IsNullOrEmpty(icon)) tryAddFromExePath(ExtractExePathFromCommand(icon));
+                                        string uninst = entryKey.GetValue("UninstallString") as string;
+                                        if (!string.IsNullOrEmpty(uninst)) tryAddFromExePath(ExtractExePathFromCommand(uninst));
+                                    }
+                                }
+                                catch { }
+                            }
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            // 3. 檢查桌面、開始功能表與工作列釘選的 Discord 捷徑
+            try
+            {
+                Type wshType = Type.GetTypeFromProgID("WScript.Shell");
+                if (wshType != null)
+                {
+                    object wsh = null;
+                    try
+                    {
+                        wsh = Activator.CreateInstance(wshType);
+                        var lnkDirs = new List<string>();
+                        string[] specialDirs = new[]
+                        {
+                            Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
+                            Environment.GetFolderPath(Environment.SpecialFolder.CommonDesktopDirectory),
+                            Environment.GetFolderPath(Environment.SpecialFolder.Programs),
+                            Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),
+                            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar")
+                        };
+                        foreach (string sd in specialDirs)
+                        {
+                            if (string.IsNullOrEmpty(sd) || !Directory.Exists(sd)) continue;
+                            lnkDirs.Add(sd);
+                            string inc = Path.Combine(sd, "Discord Inc");
+                            if (Directory.Exists(inc)) lnkDirs.Add(inc);
+                        }
+                        foreach (string ld in lnkDirs)
+                        {
+                            string[] lnks;
+                            try { lnks = Directory.GetFiles(ld, "*Discord*.lnk"); } catch { continue; }
+                            foreach (string lnk in lnks)
+                            {
+                                object sc = null;
+                                try
+                                {
+                                    sc = wshType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, wsh, new object[] { lnk });
+                                    string target = Convert.ToString(sc.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, sc, null)) ?? "";
+                                    string workDir = Convert.ToString(sc.GetType().InvokeMember("WorkingDirectory", BindingFlags.GetProperty, null, sc, null)) ?? "";
+                                    string args = Convert.ToString(sc.GetType().InvokeMember("Arguments", BindingFlags.GetProperty, null, sc, null)) ?? "";
+                                    tryAddFromExePath(target);
+                                    if (!string.IsNullOrEmpty(workDir))
+                                    {
+                                        tryAddCandidateDir(workDir);
+                                        string parent = Path.GetDirectoryName(workDir.TrimEnd('\\', '/'));
+                                        if (!string.IsNullOrEmpty(parent)) tryAddCandidateDir(parent);
+                                    }
+                                    foreach (Match m in Regex.Matches(args, @"""([A-Za-z]:\\[^""]+)"""))
+                                    {
+                                        tryAddCandidateDir(m.Groups[1].Value);
+                                    }
+                                }
+                                catch { }
+                                finally
+                                {
+                                    if (sc != null) try { Marshal.FinalReleaseComObject(sc); } catch { }
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (wsh != null) try { Marshal.FinalReleaseComObject(wsh); } catch { }
+                    }
+                }
+            }
+            catch { }
+
+            // 4. 掃描常見安裝根目錄（LocalAppData、ProgramData\<User>、Program Files、Scoop）
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string commonApp = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            string progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string progFilesX86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+            var scanRoots = new List<string>();
+            if (!string.IsNullOrEmpty(local))
+            {
+                scanRoots.Add(local);
+                scanRoots.Add(Path.Combine(local, "Programs"));
+            }
+            if (!string.IsNullOrEmpty(commonApp))
+            {
+                scanRoots.Add(Path.Combine(commonApp, Environment.UserName));
+                scanRoots.Add(commonApp);
+            }
+            if (!string.IsNullOrEmpty(progFiles)) scanRoots.Add(progFiles);
+            if (!string.IsNullOrEmpty(progFilesX86)) scanRoots.Add(progFilesX86);
+
+            foreach (string root in scanRoots)
+            {
+                if (string.IsNullOrEmpty(root) || !Directory.Exists(root)) continue;
+                bool onlyDiscordNamed =
+                    string.Equals(root, progFiles, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(root, progFilesX86, StringComparison.OrdinalIgnoreCase);
                 string[] subdirs;
                 try { subdirs = Directory.GetDirectories(root); } catch { continue; }
                 foreach (string dir in subdirs)
                 {
-                    tryAdd(Path.Combine(dir, "app"));
-                    tryAdd(dir);
-                    string newestDir = FindActivePhoenixBuildInRoot(dir);
-                    if (newestDir != null) tryAdd(newestDir);
+                    string dName = Path.GetFileName(dir);
+                    if (onlyDiscordNamed && (string.IsNullOrEmpty(dName) || dName.IndexOf("Discord", StringComparison.OrdinalIgnoreCase) < 0))
+                    {
+                        continue;
+                    }
+                    tryAddCandidateDir(dir);
+                    if (string.Equals(root, commonApp, StringComparison.OrdinalIgnoreCase))
+                    {
+                        foreach (string ch in new[] { "Discord", "DiscordCanary", "DiscordPTB", "DiscordDevelopment" })
+                        {
+                            string nested = Path.Combine(dir, ch);
+                            if (Directory.Exists(nested)) tryAddCandidateDir(nested);
+                        }
+                    }
                 }
             }
+
+            if (!string.IsNullOrEmpty(userProfile))
+            {
+                string scoopApps = Path.Combine(userProfile, "scoop", "apps");
+                if (Directory.Exists(scoopApps))
+                {
+                    try
+                    {
+                        foreach (string scoopDir in Directory.GetDirectories(scoopApps, "*discord*"))
+                        {
+                            tryAddCandidateDir(Path.Combine(scoopDir, "current"));
+                            tryAddCandidateDir(scoopDir);
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            // 5. 排序：優先把正在執行中、已安裝、版本較新的放最前面喔
+            found.Sort(delegate(DiscordInstall a, DiscordInstall b)
+            {
+                bool aRun = runningApps.Contains(NormalizeDirPath(a.AppDir) ?? "");
+                bool bRun = runningApps.Contains(NormalizeDirPath(b.AppDir) ?? "");
+                if (aRun != bRun) return aRun ? -1 : 1;
+                bool aInst = IsInstalled(a);
+                bool bInst = IsInstalled(b);
+                if (aInst != bInst) return aInst ? -1 : 1;
+                int verCmp = CompareDottedVersion(b.Version, a.Version);
+                if (verCmp != 0) return verCmp;
+                return string.Compare(a.DisplayName, b.DisplayName, StringComparison.OrdinalIgnoreCase);
+            });
 
             return found;
         }
@@ -1132,26 +1555,34 @@ namespace EmberInstaller
         public static bool IsDiscordRunning(DiscordInstall install)
         {
             if (install == null) return false;
-            string exeName = Path.GetFileNameWithoutExtension(install.ExePath);
-            try
+            string[] names = new[]
             {
-                var procs = Process.GetProcessesByName(exeName);
-                foreach (var p in procs)
+                Path.GetFileNameWithoutExtension(install.ExePath),
+                "Discord", "DiscordCanary", "DiscordPTB", "DiscordDevelopment"
+            };
+            foreach (string exeName in new HashSet<string>(names, StringComparer.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrEmpty(exeName)) continue;
+                try
                 {
-                    try
+                    var procs = Process.GetProcessesByName(exeName);
+                    foreach (var p in procs)
                     {
-                        string path = p.MainModule != null ? p.MainModule.FileName : null;
-                        if (!string.IsNullOrEmpty(path) &&
-                            path.StartsWith(install.SavedPath, StringComparison.OrdinalIgnoreCase))
+                        try
                         {
-                            return true;
+                            string path = TryGetProcessExecutablePath(p);
+                            if (!string.IsNullOrEmpty(path) &&
+                                (IsPathUnderDirectory(path, install.SavedPath) || IsPathUnderDirectory(path, install.AppDir)))
+                            {
+                                return true;
+                            }
                         }
+                        catch { }
+                        finally { p.Dispose(); }
                     }
-                    catch { }
-                    finally { p.Dispose(); }
                 }
+                catch { }
             }
-            catch { }
             return false;
         }
 
@@ -1162,11 +1593,14 @@ namespace EmberInstaller
             {
                 Path.GetFileNameWithoutExtension(install.ExePath),
                 "Discord", "DiscordCanary", "DiscordPTB", "DiscordDevelopment",
-                "discord_media", "Discord Helper (Crash Handler)"
+                "discord_media", "Discord Helper (Crash Handler)",
+                "DiscordHookHelper", "DiscordHookHelper64", "DiscordSystemHelper",
+                "video-codec-probe", "updater_bootstrap", "Update"
             };
             var targets = new List<Process>();
             foreach (string n in new HashSet<string>(names, StringComparer.OrdinalIgnoreCase))
             {
+                if (string.IsNullOrEmpty(n)) continue;
                 try
                 {
                     foreach (var p in Process.GetProcessesByName(n))
@@ -1174,9 +1608,9 @@ namespace EmberInstaller
                         bool match = false;
                         try
                         {
-                            string path = p.MainModule != null ? p.MainModule.FileName : null;
+                            string path = TryGetProcessExecutablePath(p);
                             if (!string.IsNullOrEmpty(path) &&
-                                path.StartsWith(install.SavedPath, StringComparison.OrdinalIgnoreCase))
+                                (IsPathUnderDirectory(path, install.SavedPath) || IsPathUnderDirectory(path, install.AppDir)))
                             {
                                 match = true;
                             }
@@ -1437,7 +1871,7 @@ namespace EmberInstaller
                     string stablePin = TryReadPinnedWin64Version(AssetsBase);
                     string prePin = TryReadPinnedWin64Version(AssetsBase + "/prerelease");
                     if (!string.IsNullOrEmpty(prePin) &&
-                        (string.IsNullOrEmpty(stablePin) || string.CompareOrdinal(prePin, stablePin) > 0))
+                        (string.IsNullOrEmpty(stablePin) || CompareDottedVersion(prePin, stablePin) > 0))
                     {
                         channelBase = AssetsBase + "/prerelease";
                     }
@@ -1540,6 +1974,15 @@ namespace EmberInstaller
             else
             {
                 sb.AppendLine(string.Format("[OK] Discord Phoenix: {0} ({1})", install.DisplayName, install.AppDir));
+                try
+                {
+                    string peInfo = PePatcher.ValidateTarget(install.ExePath);
+                    sb.AppendLine(string.Format("[OK] {0}: {1}", zh ? "主程式結構檢查" : "Executable PE Check", peInfo));
+                }
+                catch (Exception peEx)
+                {
+                    sb.AppendLine(string.Format("[!] {0}: {1}", zh ? "主程式結構異常" : "Executable PE Error", peEx.Message));
+                }
                 bool patched = PePatcher.IsPatched(install.ExePath);
                 bool hasBak = File.Exists(PePatcher.GetBackupPath(install.ExePath));
                 bool hasDll = File.Exists(Path.Combine(install.AppDir, "phoenix.dll"));
@@ -3276,7 +3719,8 @@ namespace EmberInstaller
                     var doc = ParseJsonDict(raw);
                     if (doc == null || !doc.ContainsKey("plugins")) continue;
                     string globalMin = doc.ContainsKey("min-sunbird") ? Convert.ToString(doc["min-sunbird"]) : "";
-                    if (!string.IsNullOrEmpty(globalMin) && string.CompareOrdinal(loaderVersion, globalMin) < 0)
+                    bool hasValidLoader = !string.IsNullOrEmpty(loaderVersion) && !string.Equals(loaderVersion, "0", StringComparison.Ordinal);
+                    if (hasValidLoader && !string.IsNullOrEmpty(globalMin) && string.CompareOrdinal(loaderVersion, globalMin) < 0)
                     {
                         continue;
                     }
@@ -3291,7 +3735,7 @@ namespace EmberInstaller
                         string sha = item.ContainsKey("sha256") ? Convert.ToString(item["sha256"]) : null;
                         string minSb = item.ContainsKey("min-sunbird") ? Convert.ToString(item["min-sunbird"]) : null;
                         if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(ver) || string.IsNullOrEmpty(sha)) continue;
-                        if (!string.IsNullOrEmpty(minSb) && string.CompareOrdinal(loaderVersion, minSb) < 0) continue;
+                        if (hasValidLoader && !string.IsNullOrEmpty(minSb) && string.CompareOrdinal(loaderVersion, minSb) < 0) continue;
 
                         if (!result.ContainsKey(name) || CompareSemver(ver, result[name].Version) > 0)
                         {
@@ -3532,7 +3976,18 @@ namespace EmberInstaller
                     }
                     catch
                     {
+                        // 備援切換至 GitHub 穩定版時，同步更新 CRC 校驗值避免跟測試版衝突喔
                         dllBytes = DownloadBytes(ReleasesBase + "/phoenix-windows-x86_64.dll", 120000);
+                        try
+                        {
+                            var ghManifest = ParseJsonDict(DownloadText(ReleasesBase + "/version.json", 15000));
+                            if (ghManifest != null && ghManifest.ContainsKey("loader_crcs"))
+                            {
+                                uint? ghCrc = ReadUint(ghManifest["loader_crcs"] as Dictionary<string, object>, "phoenix-windows-x86_64.dll");
+                                if (ghCrc.HasValue) expectedLoaderCrc = ghCrc;
+                            }
+                        }
+                        catch { }
                     }
                     if (dllBytes.Length < 2 || dllBytes[0] != (byte)'M' || dllBytes[1] != (byte)'Z' ||
                         !ContainsAscii(dllBytes, "phoenix-version:"))
@@ -3762,22 +4217,22 @@ namespace EmberInstaller
                 Directory.CreateDirectory(cacheDir);
                 WriteUtf8NoBom(Path.Combine(cacheDir, "ember-channel.txt"), install.SavedPath + "\n");
 
-                // Ensure cached phoenix.dll exists even if called from AutoFix
+                // Ensure cached phoenix.dll exists and stays fresh even if called from AutoFix
                 string appDll = Path.Combine(install.AppDir, "phoenix.dll");
                 string cachedDll = Path.Combine(cacheDir, "phoenix.dll");
-                if (File.Exists(appDll) && !File.Exists(cachedDll))
+                if (File.Exists(appDll) && (!File.Exists(cachedDll) || new FileInfo(appDll).Length != new FileInfo(cachedDll).Length || File.GetLastWriteTimeUtc(appDll) > File.GetLastWriteTimeUtc(cachedDll)))
                 {
                     try { File.Copy(appDll, cachedDll, true); } catch { }
                 }
                 string appOrig = Path.Combine(install.AppDir, "phoenix.dll.orig");
                 string cachedOrig = Path.Combine(cacheDir, "phoenix.dll.orig");
-                if (File.Exists(appOrig) && !File.Exists(cachedOrig))
+                if (File.Exists(appOrig) && (!File.Exists(cachedOrig) || new FileInfo(appOrig).Length != new FileInfo(cachedOrig).Length || File.GetLastWriteTimeUtc(appOrig) > File.GetLastWriteTimeUtc(cachedOrig)))
                 {
                     try { File.Copy(appOrig, cachedOrig, true); } catch { }
                 }
                 string appStamp = Path.Combine(install.AppDir, "phxcord-version.txt");
                 string cachedStamp = Path.Combine(cacheDir, "phxcord-version.txt");
-                if (File.Exists(appStamp) && !File.Exists(cachedStamp))
+                if (File.Exists(appStamp) && (!File.Exists(cachedStamp) || File.GetLastWriteTimeUtc(appStamp) > File.GetLastWriteTimeUtc(cachedStamp)))
                 {
                     try { File.Copy(appStamp, cachedStamp, true); } catch { }
                 }
@@ -3804,7 +4259,7 @@ namespace EmberInstaller
         private static void WireAutoStartEntries(DiscordInstall install, string autoExe)
         {
             string updateExe = Path.Combine(install.SavedPath, "Update.exe");
-            string channelLauncher = Path.Combine(install.SavedPath, "Discord.exe");
+            string channelLauncher = GetChannelLauncherPath(install) ?? Path.Combine(install.SavedPath, "Discord.exe");
             try
             {
                 using (var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", true))
@@ -3820,11 +4275,11 @@ namespace EmberInstaller
                         if (string.Equals(name, EmberRunValueName, StringComparison.OrdinalIgnoreCase)) continue;
                         string val = runKey.GetValue(name) as string;
                         if (string.IsNullOrEmpty(val)) continue;
+                        string runExe = ExtractExePathFromCommand(val);
                         bool isThisDiscord =
-                            val.IndexOf(channelLauncher, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                            val.IndexOf(updateExe, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            (!string.IsNullOrEmpty(runExe) && IsPathUnderDirectory(runExe, install.SavedPath)) ||
                             (val.IndexOf("EmberAuto.exe", StringComparison.OrdinalIgnoreCase) >= 0 &&
-                             val.IndexOf(install.SavedPath, StringComparison.OrdinalIgnoreCase) >= 0);
+                             val.IndexOf(install.SavedPath + "\"", StringComparison.OrdinalIgnoreCase) >= 0);
                         if (!isThisDiscord) continue;
 
                         if (val.IndexOf("EmberAuto.exe", StringComparison.OrdinalIgnoreCase) < 0)
@@ -3838,7 +4293,10 @@ namespace EmberInstaller
                                 WriteUtf8NoBom(bakPath, name + "\t" + cleanOrig + "\n");
                             }
                         }
-                        bool minimized = val.IndexOf("--start-minimized", StringComparison.OrdinalIgnoreCase) >= 0;
+                        // 同時保留 --start-minimized 與 --start-inactive 靜默開機設定喔
+                        bool minimized =
+                            val.IndexOf("--start-minimized", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            val.IndexOf("--start-inactive", StringComparison.OrdinalIgnoreCase) >= 0;
                         string wrapped = minimized
                             ? string.Format("\"{0}\" --launch-discord \"{1}\" --start-minimized", autoExe, install.SavedPath)
                             : string.Format("\"{0}\" --launch-discord \"{1}\"", autoExe, install.SavedPath);
@@ -3914,7 +4372,7 @@ namespace EmberInstaller
                         string workDir = Convert.ToString(sc.GetType().InvokeMember("WorkingDirectory", BindingFlags.GetProperty, null, sc, null)) ?? "";
                         string icon = Convert.ToString(sc.GetType().InvokeMember("IconLocation", BindingFlags.GetProperty, null, sc, null)) ?? "";
 
-                        bool pointsToChannel = target.StartsWith(install.SavedPath, StringComparison.OrdinalIgnoreCase);
+                        bool pointsToChannel = IsPathUnderDirectory(target, install.SavedPath);
                         bool alreadyWrapped = string.Equals(target, autoExe, StringComparison.OrdinalIgnoreCase);
                         if (!pointsToChannel && !alreadyWrapped) continue;
 
@@ -4071,8 +4529,7 @@ namespace EmberInstaller
         private static void LaunchChannelLauncher(DiscordInstall target, bool minimized)
         {
             if (target == null) return;
-            string launcher = Path.Combine(target.SavedPath, "Discord.exe");
-            string exe = File.Exists(launcher) ? launcher : target.ExePath;
+            string exe = GetChannelLauncherPath(target);
             var psi = new ProcessStartInfo(exe)
             {
                 WorkingDirectory = Path.GetDirectoryName(exe),
@@ -4090,7 +4547,8 @@ namespace EmberInstaller
                 bool locked = false;
                 try
                 {
-                    locked = mutex.WaitOne(15000);
+                    try { locked = mutex.WaitOne(15000); }
+                    catch (AbandonedMutexException) { locked = true; }
                     target = ResolveAutoGuardTarget(savedPath);
                     if (target != null)
                     {
@@ -4132,7 +4590,8 @@ namespace EmberInstaller
                 bool locked = false;
                 try
                 {
-                    locked = mutex.WaitOne(15000);
+                    try { locked = mutex.WaitOne(15000); }
+                    catch (AbandonedMutexException) { locked = true; }
                     var target = ResolveAutoGuardTarget(savedPath);
                     if (target == null) return 0;
 
@@ -4193,7 +4652,7 @@ namespace EmberInstaller
             if (install == null || string.IsNullOrEmpty(install.SunbirdHome)) return;
             RestoreDiscordShortcuts(install);
 
-            string channelLauncher = Path.Combine(install.SavedPath, "Discord.exe");
+            string channelLauncher = GetChannelLauncherPath(install) ?? Path.Combine(install.SavedPath, "Discord.exe");
             string bakPath = Path.Combine(install.SunbirdHome, "run-backup.txt");
             try
             {
@@ -4286,8 +4745,7 @@ namespace EmberInstaller
         {
             if (install == null) throw new InvalidOperationException("No Discord installation selected.");
             // Launch Discord's normal launcher (or Phoenix exe directly) — patched Discord.exe loads plugins automatically!
-            string channelLauncher = Path.Combine(install.SavedPath, "Discord.exe");
-            string target = File.Exists(channelLauncher) ? channelLauncher : install.ExePath;
+            string target = GetChannelLauncherPath(install);
             Process.Start(new ProcessStartInfo
             {
                 FileName = target,
@@ -4899,6 +5357,7 @@ namespace EmberInstaller
         private LinkLabel _lnkDiagnose;
         private LinkLabel _lnkOpenFolder;
         private Label _lblFooterTip;
+        private ToolTip _toolTip;
 
         public InstallerForm() : this(UiLang.ZhTW) { }
 
@@ -4917,8 +5376,41 @@ namespace EmberInstaller
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
             BuildUi();
+            _toolTip = new ToolTip();
             RefreshDetection();
             ApplyLanguage();
+        }
+
+        // 安全在 UI 執行緒更新畫面，避免視窗關閉時發生例外喔
+        private void SafeUi(Action action)
+        {
+            if (action == null || IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke((Action)delegate
+                {
+                    if (!IsDisposed) action();
+                });
+            }
+            catch { }
+        }
+
+        // 執行安裝或移除期間先保護視窗不被誤關，避免寫入主程式到一半出問題呢
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (_busy && e.CloseReason == CloseReason.UserClosing)
+            {
+                bool zh = (_lang == UiLang.ZhTW);
+                MessageBox.Show(
+                    this,
+                    zh ? "正在處理 Discord 主程式，請稍等完成後再關閉視窗喔！" : "Operation in progress. Please wait for it to finish before closing.",
+                    Text,
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                e.Cancel = true;
+                return;
+            }
+            base.OnFormClosing(e);
         }
 
         private Panel CreateCard(int x, int y, int w, int h)
@@ -5266,7 +5758,7 @@ namespace EmberInstaller
                         {
                             CoreEngine.AutoFixDiagnosticsIssues(cur, _lang, delegate(int pct, string msg)
                             {
-                                BeginInvoke((Action)delegate
+                                SafeUi(delegate
                                 {
                                     _progress.Value = pct;
                                     _lblProgressText.Text = msg;
@@ -5312,13 +5804,40 @@ namespace EmberInstaller
 
         private void RefreshDetection()
         {
+            var prev = SelectedInstall();
+            string prevAppDir = prev != null ? prev.AppDir : null;
+
             _installs = CoreEngine.DetectInstalls();
-            _cmbInstalls.Items.Clear();
-            foreach (var d in _installs)
+            if (prev != null && !string.IsNullOrEmpty(prevAppDir))
             {
-                _cmbInstalls.Items.Add(d);
+                bool exists = false;
+                for (int i = 0; i < _installs.Count; i++)
+                {
+                    if (string.Equals(_installs[i].AppDir, prevAppDir, StringComparison.OrdinalIgnoreCase))
+                    {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (!exists && Directory.Exists(prevAppDir))
+                {
+                    var rebuilt = CoreEngine.TryCreateInstallFromFolder(prevAppDir);
+                    if (rebuilt != null) _installs.Add(rebuilt);
+                }
             }
-            if (_installs.Count > 0) _cmbInstalls.SelectedIndex = 0;
+
+            _cmbInstalls.Items.Clear();
+            int selectedIdx = 0;
+            for (int i = 0; i < _installs.Count; i++)
+            {
+                _cmbInstalls.Items.Add(_installs[i]);
+                if (!string.IsNullOrEmpty(prevAppDir) &&
+                    string.Equals(_installs[i].AppDir, prevAppDir, StringComparison.OrdinalIgnoreCase))
+                {
+                    selectedIdx = i;
+                }
+            }
+            if (_installs.Count > 0) _cmbInstalls.SelectedIndex = selectedIdx;
             _cmbInstalls.Visible = _installs.Count > 1;
             UpdateStatusText();
         }
@@ -5374,6 +5893,8 @@ namespace EmberInstaller
             bool installed = CoreEngine.IsInstalled(cur);
             bool hasRemnant = CoreEngine.HasAnyRemnant(cur);
 
+            // 多個安裝時縮短文字寬度，避免跟下拉選單重疊喔
+            _lblDiscordFound.Width = _cmbInstalls.Visible ? 234 : 376;
             if (cur == null)
             {
                 bool hasClassic = CoreEngine.HasLegacyElectronDiscord();
@@ -5385,11 +5906,13 @@ namespace EmberInstaller
                     ? (hasClassic ? "請先更新至新版 Phoenix，或點右側「手動選擇」" : "請先開啟過一次 Phoenix，或點右側「手動選擇」")
                     : "Upgrade to Phoenix first, or click Browse on the right";
                 _lblModState.ForeColor = TextMuted;
+                if (_toolTip != null) _toolTip.SetToolTip(_lblDiscordFound, "");
             }
             else
             {
                 _lblDiscordFound.Text = string.Format("✓ Discord Phoenix ({0})", string.IsNullOrEmpty(cur.Version) ? "latest" : cur.Version);
                 _lblDiscordFound.ForeColor = Color.FromArgb(132, 232, 186);
+                if (_toolTip != null) _toolTip.SetToolTip(_lblDiscordFound, cur.AppDir);
 
                 if (installed)
                 {
@@ -5419,6 +5942,7 @@ namespace EmberInstaller
         {
             _busy = busy;
             _chkPlugins.Enabled = !busy;
+            _cmbInstalls.Enabled = !busy;
             _btnBrowseDiscord.Enabled = !busy;
             _lnkDiagnose.Enabled = !busy;
             _btnLang.Enabled = !busy;
@@ -5458,7 +5982,7 @@ namespace EmberInstaller
                     CoreEngine.Install(cur, ThemeImportChoice.Empty(), wantAppearance, repair, lang,
                         delegate(int pct, string msg)
                         {
-                            BeginInvoke((Action)delegate
+                            SafeUi(delegate
                             {
                                 _progress.Value = pct;
                                 _lblProgressText.Text = msg;
@@ -5543,7 +6067,7 @@ namespace EmberInstaller
                 {
                     CoreEngine.Uninstall(cur, lang, delegate(int pct, string msg)
                     {
-                        BeginInvoke((Action)delegate
+                        SafeUi(delegate
                         {
                             _progress.Value = pct;
                             _lblProgressText.Text = msg;
