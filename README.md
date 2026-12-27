@@ -3,7 +3,7 @@
 Discord Phoenix（Rust 版）的一鍵插件安裝工具（支援**繁體中文 / English**）。
 安裝完成後即可關閉 `Ember.exe`，**所有背景選圖、調色盤、框體透明度與插件商店全部直接在 Discord 內部操作**，不需開任何額外視窗；重開機與 Discord 自動更新後也會持續生效。
 
-> 下載方式：前往右側 **[Releases](../../releases/latest)**，下載單一個 **`Ember.exe`**（或 **`Ember-v2.3.12-win-x64.zip`** 解壓後執行），免安裝額外環境（Windows 10 / 11 x64）。
+> 下載方式：前往右側 **[Releases](../../releases/latest)**，下載單一個 **`Ember.exe`**（或 **`Ember-v2.3.13-win-x64.zip`** 解壓後執行），免安裝額外環境（Windows 10 / 11 x64）。
 
 ---
 

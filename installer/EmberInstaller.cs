@@ -23,9 +23,9 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("BoBo")]
 [assembly: AssemblyProduct("Ember for Discord Phoenix")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 BoBo")]
-[assembly: AssemblyVersion("2.3.12.0")]
-[assembly: AssemblyFileVersion("2.3.12.0")]
-[assembly: AssemblyInformationalVersion("2.3.12")]
+[assembly: AssemblyVersion("2.3.13.0")]
+[assembly: AssemblyFileVersion("2.3.13.0")]
+[assembly: AssemblyInformationalVersion("2.3.13")]
 [assembly: ComVisible(false)]
 
 namespace EmberInstaller
@@ -2527,11 +2527,19 @@ namespace EmberInstaller
 
                 // Check optional update auto-guard (general reboots always auto-load Ember without EmberAuto.exe!)
                 bool guardOk = IsAutoGuardInstalled(install);
+                bool hasStaleGuardExe = !guardOk && HasAnyAutoGuardRemnant(install);
                 if (guardOk)
                 {
                     sb.AppendLine(zh
                         ? "[OK] 自動重套防護：已啟用（Discord 更新版本後會自動重新套用）"
                         : "[OK] Update Auto-Guard: Active (re-patches automatically after Discord updates)");
+                }
+                else if (hasStaleGuardExe)
+                {
+                    hasAutoFixableIssues = true;
+                    sb.AppendLine(zh
+                        ? "[!] 偵測到舊版殘留的自動重套程式（EmberAuto.exe）或啟動項，建議點修復清理以免覆蓋新版引擎"
+                        : "[!] Stale legacy EmberAuto.exe or startup entry detected — run Repair to clean up");
                 }
                 else if (IsInstalled(install))
                 {
@@ -2605,10 +2613,14 @@ namespace EmberInstaller
                 EnsurePluginsEnabled(install, "desktop-themes", "shader-background", "ember-theme");
                 EnsureThemeSupportInstalled(install, lang, report);
             }
-            // 4. Only refresh persistent auto-guard if the user already opted into it (avoid triggering AV heuristics)
+            // 4. Refresh active auto-guard, or clean up stale partial EmberAuto.exe remnants
             if (IsInstalled(install) && IsAutoGuardInstalled(install))
             {
                 InstallPersistentAutoGuard(install);
+            }
+            else if (HasAnyAutoGuardRemnant(install))
+            {
+                RemovePersistentAutoGuard(install);
             }
         }
 
@@ -3662,10 +3674,14 @@ namespace EmberInstaller
                     }
                 }
 
-                // 繼續往後掃描同函式內是否再次把同一個 leaReg 寫入其他欄位並搭配原始長度（範圍擴大至 +8192B，涵蓋大型彈窗函式如 Edit Plugin / Close 按鈕喔！）
+                // 繼續往後掃描同函式內是否再次把同一個 leaReg 寫入其他欄位並搭配原始長度
+                // （非揮發性暫存器 rbx/rbp/rsi/rdi/r12..r15 可能被 LLVM 溢寫到 [rbp+disp] 再載回，保留 +8192B 涵蓋大型彈窗；
+                //   揮發性暫存器限制在 +512B 涵蓋同一基本區塊／工具列複用，同時大幅縮窄跨區塊誤判範圍）
                 if (results.Count > 0)
                 {
-                    int reuseEnd = Math.Min(textMax - 12, leaOff + 8192);
+                    bool isCalleeSaved = (leaReg == 3 || leaReg == 5 || leaReg == 6 || leaReg == 7 || leaReg >= 12);
+                    int reuseSpan = isCalleeSaved ? 8192 : 512;
+                    int reuseEnd = Math.Min(textMax - 12, leaOff + reuseSpan);
                     for (int q = scanStart; q < reuseEnd; q++)
                     {
                         if (d[q] == 0xCC && d[q + 1] == 0xCC) break; // 函式結尾填充
@@ -3673,6 +3689,11 @@ namespace EmberInstaller
                         {
                             int qReg = (((d[q] & 4) != 0) ? 8 : 0) | ((d[q + 2] >> 3) & 7);
                             if (qReg == leaReg) break; // leaReg 已被重新載入其他位址
+                        }
+                        if ((d[q] == 0x48 || d[q] == 0x49) && d[q + 1] >= 0xB8 && d[q + 1] <= 0xBF)
+                        {
+                            int qReg = (((d[q] & 1) != 0) ? 8 : 0) | (d[q + 1] - 0xB8);
+                            if (qReg == leaReg) break; // leaReg 已被 mov reg, imm64 覆寫
                         }
 
                         int r2, b2, ix2, sc2, d2, sl2;
@@ -3973,9 +3994,12 @@ namespace EmberInstaller
 
             uint sliderCallRva, sliderSlotRva;
             bool hasSliderFix = TryFindSliderStateNewCallSite(origBytes, textVa, textPtr, textSize, out sliderCallRva, out sliderSlotRva);
-            if (!hasSliderFix && !hasTwoSlots) return origBytes;
 
             byte[] work = (byte[])origBytes.Clone();
+            bool selectNoneFixed = (rdataSize >= 256) &&
+                TryPatchNativeSelectNoneNiche(work, textVa, textPtr, textSize, rdataVa, rdataPtr, rdataSize);
+            if (!hasSliderFix && !hasTwoSlots && !selectNoneFixed) return origBytes;
+
             var pool = new List<byte>(1024);
             var internPool = new Dictionary<string, KeyValuePair<uint, int>>(StringComparer.Ordinal);
             uint emberVa = AlignUpU32(maxEndVa, secAlign);
@@ -4182,7 +4206,14 @@ namespace EmberInstaller
                 }
             }
 
-            if (!hasSliderFix && brandSites == 0) return origBytes;
+            if (!hasSliderFix && brandSites == 0 && !selectNoneFixed) return origBytes;
+
+            if (!hasSliderFix && pool.Count == 0)
+            {
+                work[optOff + 64] = 0; work[optOff + 65] = 0; work[optOff + 66] = 0; work[optOff + 67] = 0;
+                patched = true;
+                return work;
+            }
 
             // Append optional `.ember` (EN rebrand strings) and optional `.emberx` (9B slider fix shim)
             uint emberRawPtr = AlignUpU32((uint)work.Length, fileAlign);
@@ -4242,6 +4273,104 @@ namespace EmberInstaller
 
             patched = true;
             return outBuf;
+        }
+
+        /// <summary>
+        /// 修復上游 `native_select` 在 `chosen == None` 時誤寫 `Option&lt;String&gt;::None = [1 &lt;&lt; 63, 0, 0]` 的 ABI 閃退！
+        /// Discord 2.0.102170+ 的 `select::select.value` 以 `cap == -1`（`usize::MAX`）判斷 `None`，
+        /// 若收到 `1 &lt;&lt; 63` 會誤認成有效 `String` 並呼叫 `RawVecInner::deallocate(NULL, 1&lt;&lt;63)` 直接崩潰。
+        /// 透過 `"sunbird-catalog-filter"` 錨點動態定位 `native_select` 並原地改寫為 `-1`（`0xFFFFFFFFFFFFFFFF`）。
+        /// </summary>
+        private static bool TryPatchNativeSelectNoneNiche(
+            byte[] work, uint textVa, uint textPtr, uint textSize,
+            uint rdataVa, uint rdataPtr, uint rdataSize)
+        {
+            if (work == null || textSize < 256 || rdataSize < 64) return false;
+            byte[] needle = Encoding.ASCII.GetBytes("sunbird-catalog-filter");
+            int rStart = (int)rdataPtr;
+            int rLim = rStart + (int)rdataSize - needle.Length;
+            var filterRvas = new HashSet<uint>();
+            int pos = rStart;
+            while (pos <= rLim)
+            {
+                int idx = Array.IndexOf(work, needle[0], pos, rLim - pos + 1);
+                if (idx < 0) break;
+                bool ok = true;
+                for (int j = 1; j < needle.Length; j++)
+                {
+                    if (work[idx + j] != needle[j]) { ok = false; break; }
+                }
+                if (ok) filterRvas.Add(rdataVa + (uint)(idx - rStart));
+                pos = idx + 1;
+            }
+            if (filterRvas.Count == 0) return false;
+
+            int textMin = (int)textPtr;
+            int textMax = (int)(textPtr + textSize);
+            uint rdataLo = rdataVa, rdataHi = rdataVa + rdataSize;
+            uint textDelta = textVa - textPtr;
+            int foundOff = -1;
+            int foundCount = 0;
+
+            for (int f = textMin; f <= textMax - 7; f++)
+            {
+                byte b0 = work[f];
+                if ((b0 != 0x48 && b0 != 0x4C) || work[f + 1] != 0x8D || (work[f + 2] & 0xC7) != 0x05) continue;
+                uint leaRva = (uint)f + textDelta;
+                long target = (long)(leaRva + 7u) + BitConverter.ToInt32(work, f + 3);
+                if (target < rdataLo || target >= rdataHi || !filterRvas.Contains((uint)target)) continue;
+
+                int callLim = Math.Min(textMax - 5, f + 0x160);
+                for (int m = f + 7; m < callLim; m++)
+                {
+                    if (work[m] != 0xE8) continue;
+                    uint cVa = (uint)m + textDelta;
+                    long dst = (long)(cVa + 5u) + BitConverter.ToInt32(work, m + 1);
+                    if (dst < textVa || dst >= (long)textVa + textSize) continue;
+
+                    int fnOff = (int)(textPtr + ((uint)dst - textVa));
+                    int fnLim = Math.Min(textMax - 32, fnOff + 0x680);
+                    int localHit = -1;
+                    int localHits = 0;
+                    for (int k = fnOff; k < fnLim; k++)
+                    {
+                        // mov rax, 0x8000000000000000
+                        if (work[k] != 0x48 || work[k + 1] != 0xB8 ||
+                            work[k + 2] != 0x00 || work[k + 3] != 0x00 || work[k + 4] != 0x00 || work[k + 5] != 0x00 ||
+                            work[k + 6] != 0x00 || work[k + 7] != 0x00 || work[k + 8] != 0x00 || work[k + 9] != 0x80)
+                        {
+                            continue;
+                        }
+                        // 緊接 mov [mem], rax 且 28B 內將其餘兩個 usize 清零（pxor/xorps xmm0, xmm0）
+                        if (work[k + 10] != 0x48 || work[k + 11] != 0x89) continue;
+                        bool hasZeroXmm = false;
+                        for (int z = k + 12; z <= k + 28; z++)
+                        {
+                            if ((work[z] == 0x66 && work[z + 1] == 0x0F && work[z + 2] == 0xEF && work[z + 3] == 0xC0) ||
+                                (work[z] == 0x0F && work[z + 1] == 0x57 && work[z + 2] == 0xC0))
+                            {
+                                hasZeroXmm = true;
+                                break;
+                            }
+                        }
+                        if (!hasZeroXmm) continue;
+                        localHit = k;
+                        localHits++;
+                    }
+                    if (localHits == 1)
+                    {
+                        if (foundOff != localHit)
+                        {
+                            foundOff = localHit;
+                            foundCount++;
+                        }
+                    }
+                }
+            }
+
+            if (foundCount != 1 || foundOff < 0) return false;
+            for (int i = 0; i < 8; i++) work[foundOff + 2 + i] = 0xFF; // mov rax, -1 (usize::MAX)
+            return true;
         }
 
         private static bool MatchesAsciiAt(byte[] d, int off, string ascii)
@@ -4851,14 +4980,29 @@ namespace EmberInstaller
             // 4. Patch unique UI strings across Settings sidebar, Hero, General, Plugins, Themes, Catalog, Updater
             foreach (var kv in uiMap)
             {
+                bool isManaIconCollisionKey = string.Equals(kv.Key, "Refresh", StringComparison.Ordinal);
                 foreach (uint r in findRvas(kv.Key))
                 {
                     if (!leaMap.ContainsKey(r)) continue;
                     foreach (uint lr in leaMap[r])
                     {
+                        // catalog::render_tab 把圖示名 "Refresh" 與提示文字 "Refresh" 摺疊成同一個 LEA（連寫兩個相鄰欄位）；
+                        // 必須跳過該處以避免把 Mana 圖示名改成 "重新整理" 導致圖示變拼圖，只翻 Updater 獨立按鈕！
+                        if (isManaIconCollisionKey)
+                        {
+                            int lf = (int)(textPtr + (lr - textVa));
+                            var checkOffs = FindAllStrLenImmOffsets(work, lf, kv.Key.Length, textMin, textMax);
+                            if (checkOffs.Count > 1) continue;
+                        }
                         patchLeaAt(lr, kv.Key.Length, kv.Value);
                     }
                 }
+            }
+
+            // 4b. 同步修復上游 native_select 在未選取（Option<String>::None）時的 1<<63 vs -1 ABI 閃退
+            if (TryPatchNativeSelectNoneNiche(work, textVa, textPtr, textSize, rdataVa, rdataPtr, rdataSize))
+            {
+                sites++;
             }
 
             // 5. Locate shared `card_text` called exactly once in catalog::item_card, plugins::card, and themes::card,
@@ -6117,7 +6261,7 @@ namespace EmberInstaller
             string dllDest = Path.Combine(install.AppDir, "phoenix.dll");
             string dllOrig = Path.Combine(install.AppDir, "phoenix.dll.orig");
             string stampPath = Path.Combine(install.AppDir, "phxcord-version.txt");
-            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh8" : "en3");
+            string desiredStamp = loaderVersion + "|ag1|" + (zh ? "zh9" : "en4");
             bool needDll = repair || !File.Exists(dllDest) ||
                 !File.Exists(stampPath) ||
                 !string.Equals(File.ReadAllText(stampPath).Trim(), desiredStamp, StringComparison.Ordinal);
@@ -6206,14 +6350,18 @@ namespace EmberInstaller
                     dllBytes = PatchPhoenixDllSliderCompat(dllBytes, out enSliderFixed);
                 }
 
-                // 只有底層引擎版本升級或 locators.json 損毀時才重建定位快取，同版本更新保留快取可省下啟動時 3～8 秒掃描卡頓喔！
+                // 引擎版本變更、首次安裝於新 Discord 版本資料夾、手動修復或快取損毀時，清除 locators.json 與 native-locators.json 避免殘留錯位快取；
+                // 同版本正常更新保留有效快取，維持快速啟動
                 string prevStamp = File.Exists(stampPath) ? File.ReadAllText(stampPath).Trim() : "";
                 string locPath = Path.Combine(install.SunbirdHome, "locators.json");
-                bool locCorrupt = File.Exists(locPath) && new FileInfo(locPath).Length < 512;
-                if (locCorrupt || (!string.IsNullOrEmpty(prevStamp) && !prevStamp.StartsWith(loaderVersion + "|", StringComparison.Ordinal)))
+                string nativeLocPath = Path.Combine(install.SunbirdHome, "native-locators.json");
+                bool locCorrupt = (File.Exists(locPath) && new FileInfo(locPath).Length < 512) ||
+                    (File.Exists(nativeLocPath) && new FileInfo(nativeLocPath).Length < 64);
+                if (repair || locCorrupt || string.IsNullOrEmpty(prevStamp) ||
+                    !prevStamp.StartsWith(loaderVersion + "|", StringComparison.Ordinal))
                 {
                     try { File.Delete(locPath); } catch { }
-                    try { File.Delete(Path.Combine(install.SunbirdHome, "native-locators.json")); } catch { }
+                    try { File.Delete(nativeLocPath); } catch { }
                 }
                 ReplaceFileSafe(dllDest, dllBytes);
                 WriteUtf8NoBom(stampPath, desiredStamp);
@@ -6401,11 +6549,17 @@ namespace EmberInstaller
                 ImportCustomTheme(home, themeChoice, lang);
             }
 
-            // 7. 僅在開拓者明確勾選時才部署更新自動重套防護（預設關閉，不自我複製也不改登錄檔／捷徑，大幅降低防毒誤報喔！）
+            // 7. 若有勾選則安裝／刷新最新版自動重套防護；若未勾選且偵測到舊版 EmberAuto.exe 殘留則徹底移除並還原捷徑，
+            //    避免舊版 EmberAuto.exe 在重開機或更新時把新版 phoenix.dll 倒蓋回舊版引發閃退！
             if (installAutoGuard)
             {
                 report(94, zh ? "正在啟用更新自動重套防護…" : "Installing update auto-guard...");
                 InstallPersistentAutoGuard(install);
+            }
+            else if (HasAnyAutoGuardRemnant(install))
+            {
+                report(94, zh ? "正在清理舊版自動重套程式並還原捷徑…" : "Cleaning up legacy auto-guard and restoring shortcuts...");
+                RemovePersistentAutoGuard(install);
             }
             else
             {
@@ -6440,6 +6594,54 @@ namespace EmberInstaller
                 }
             }
             catch { return false; }
+        }
+
+        public static bool HasAnyAutoGuardRemnant(DiscordInstall install)
+        {
+            if (IsAutoGuardInstalled(install)) return true;
+            if (install != null && !string.IsNullOrEmpty(install.SunbirdHome))
+            {
+                if (File.Exists(Path.Combine(install.SunbirdHome, "EmberAuto.exe"))) return true;
+                if (File.Exists(Path.Combine(install.SunbirdHome, "run-backup.txt"))) return true;
+                if (File.Exists(Path.Combine(install.SunbirdHome, "shortcut-backup.txt"))) return true;
+            }
+            if (HasEmberAutoRunEntry()) return true;
+            try
+            {
+                using (var runKey = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", false))
+                {
+                    if (runKey != null)
+                    {
+                        foreach (string name in runKey.GetValueNames())
+                        {
+                            string val = runKey.GetValue(name) as string;
+                            if (!string.IsNullOrEmpty(val) &&
+                                val.IndexOf("EmberAuto.exe", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        public static void RemovePersistentAutoGuard(DiscordInstall install)
+        {
+            if (install != null)
+            {
+                CloseEmberAutoProcesses(install);
+            }
+            RestoreLegacyElectronAutoStart(install);
+            if (install != null && !string.IsNullOrEmpty(install.SunbirdHome))
+            {
+                foreach (string f in new[] { "EmberAuto.exe", "run-backup.txt", "shortcut-backup.txt" })
+                {
+                    DeleteFileRetry(Path.Combine(install.SunbirdHome, f));
+                }
+            }
         }
 
         public static void InstallPersistentAutoGuard(DiscordInstall install)
